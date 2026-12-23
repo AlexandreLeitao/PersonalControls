@@ -8,11 +8,40 @@ Left: at work. Right: in gaming mode. The data in the picture is made up.
 
 ## What you need
 
-- KDE Plasma on Wayland.
-- The system Python with the system packages for PyQt6 and psutil. Do not install PyQt6 from PyPI: that copy cannot load the KDE parts of the window.
-- The KDE packages Kirigami, qqc2-desktop-style and layer-shell-qt.
+- KDE Plasma 6.6 or newer, on Wayland.
+- The system packages from the next section.
 - The `docker` command, working without a password.
 - `nvidia-smi` for the graphics card numbers. Without it the window says "No data" there.
+
+So far the app is tested on one PC: CachyOS, which is based on Arch, with Plasma 6.8 and an NVIDIA card. The package names for Fedora, Debian and Ubuntu come from their package lists, but nobody has tried the app there yet. If you do, please [say how it went](https://github.com/AlexandreLeitao/PersonalControls/issues).
+
+## Install it
+
+1. Install the system packages.
+
+   Arch, CachyOS, EndeavourOS, Manjaro:
+
+   ```
+   sudo pacman -S --needed python-pyqt6 python-psutil kirigami qqc2-desktop-style layer-shell-qt
+   ```
+
+   Fedora 44 or newer:
+
+   ```
+   sudo dnf install python3-pyqt6 python3-psutil kf6-kirigami kf6-qqc2-desktop-style layer-shell-qt
+   ```
+
+   Ubuntu 26.04 or newer, Debian testing:
+
+   ```
+   sudo apt install python3-pyqt6 python3-pyqt6.qtqml python3-pyqt6.qtquick python3-psutil qml6-module-org-kde-kirigami qml6-module-org-kde-desktop qml6-module-org-kde-layershell
+   ```
+
+   Do not install PyQt6 with pip: that copy cannot load the KDE parts of the window.
+
+2. Download the source code of the [latest release](https://github.com/AlexandreLeitao/PersonalControls/releases/latest) and unpack it where it can stay, for example in your home folder.
+
+"This folder" below means the unpacked folder. `python3 -m personalcontrols --version` prints the version.
 
 ## Start it
 

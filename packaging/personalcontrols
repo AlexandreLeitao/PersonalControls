@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+"""The personalcontrols command of an installed package. In a downloaded folder use python3 -m personalcontrols."""
+import sys
+
+sys.path.insert(0, "/usr/share/personalcontrols")
+
+from personalcontrols.app import main
+
+sys.exit(main(sys.argv))

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PersonalControls
+Comment=Docker and Ollama status and control
+Exec=personalcontrols
+Icon=personalcontrols
+Terminal=false
+Categories=Utility;System;
