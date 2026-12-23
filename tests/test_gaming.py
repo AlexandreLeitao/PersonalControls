@@ -82,10 +82,16 @@ class FakeOllama:
 
     def __init__(self, log, models=()):
         self.log = log
+        self.reachable = True
         self.fail = None
         self._models = {model.name: model for model in models}
 
+    def add(self, model):
+        self._models[model.name] = model
+
     def state(self, full=True):
+        if not self.reachable:
+            return OllamaState(False, "", ())
         if full:
             return OllamaState(True, "0.40.25", tuple(self._models.values()))
         loaded = tuple(replace(model, size_disk=0) for model in self._models.values() if model.loaded)

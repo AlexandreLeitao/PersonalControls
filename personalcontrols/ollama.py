@@ -1,7 +1,7 @@
 import json
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from urllib.error import HTTPError
@@ -98,6 +98,14 @@ def _model(name: str, installed: dict, loaded: dict | None, now: datetime) -> Mo
     size, size_vram = _size(loaded, "size"), _size(loaded, "size_vram")
     gpu_share = min(size_vram, size) / size if size else 0.0
     return Model(name, size_disk, True, size_vram, gpu_share, _seconds_left(loaded.get("expires_at"), now))
+
+
+def with_installed(light: OllamaState, full: OllamaState) -> OllamaState:
+    """The light state, with the version and the installed models of an earlier full one."""
+    sizes = {model.name: model.size_disk for model in full.models}
+    loaded = [replace(model, size_disk=sizes.pop(model.name, 0)) for model in light.models]
+    others = [Model(name, size, False, 0, 0.0, None) for name, size in sorted(sizes.items())]
+    return OllamaState(True, full.version, (*loaded, *others))
 
 
 class OllamaClient:

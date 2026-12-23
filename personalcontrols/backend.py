@@ -1,5 +1,6 @@
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
@@ -9,7 +10,7 @@ from personalcontrols.docker_cli import ACTIONS, DockerCli
 from personalcontrols.gaming import GamingMode, NothingRunning
 from personalcontrols.gpu import GpuInfo
 from personalcontrols.host import HostInfo
-from personalcontrols.ollama import OllamaClient
+from personalcontrols.ollama import OllamaClient, OllamaState, with_installed
 from personalcontrols.runner import CmdError
 from personalcontrols.snapshot import Snapshot, collect
 from personalcontrols.view import build_view
@@ -86,6 +87,7 @@ class Backend(QObject):
         self._submit = submit
         self._open_url = open_url
         self._snapshot: Snapshot | None = None
+        self._installed: OllamaState | None = None  # the last answer that had every model
         self._view: dict = {}
         self._busy: list[str] = []
         self._settling: list[str] = []  # finished, but shown as busy until a reading shows what they did
@@ -116,8 +118,10 @@ class Backend(QObject):
         if self._reading:
             return
         self._reading = True
-        self._submit(partial(collect, self._docker, self._ollama, self._read_host, self._read_gpu, self._window_open),
-                     self._reading_done)
+        every_model = self._window_open or self._installed is None
+        self._submit(partial(collect, self._docker, self._ollama, self._read_host, self._read_gpu, self._window_open,
+                             every_model),
+                     partial(self._reading_done, every_model))
 
     @pyqtSlot(str, str)
     def containerAction(self, name: str, action: str) -> None:
@@ -194,7 +198,7 @@ class Backend(QObject):
         self._stale = self._reading
         self.refresh()
 
-    def _reading_done(self, snapshot: Snapshot | None, error: Exception | None) -> None:
+    def _reading_done(self, every_model: bool, snapshot: Snapshot | None, error: Exception | None) -> None:
         self._reading = False
         if self._stale:
             self._refresh_from_now()
@@ -203,9 +207,18 @@ class Backend(QObject):
         if error is not None:
             print(f"personalcontrols: reading failed: {error!r}", file=sys.stderr)
         else:
-            self._snapshot = snapshot
+            self._snapshot = self._with_every_model(snapshot, every_model)
             self._reconcile(snapshot)
         self._rebuild()
+
+    def _with_every_model(self, snapshot: Snapshot, every_model: bool) -> Snapshot:
+        """Completes a light reading, so that no rows appear under the pointer just after the window opens."""
+        if not snapshot.ollama.reachable:
+            return snapshot
+        if every_model:
+            self._installed = snapshot.ollama
+            return snapshot
+        return replace(snapshot, ollama=with_installed(snapshot.ollama, self._installed))
 
     def _reconcile(self, snapshot: Snapshot) -> None:
         # Without a container list it would seem that none of the saved containers exists any more.

@@ -1,12 +1,21 @@
+from functools import partial
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QUrl
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtCore import QObject, QThreadPool, QUrl
+from PyQt6.QtGui import QDesktopServices, QGuiApplication
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlProperty, qmlContext
 from PyQt6.QtQuickControls2 import QQuickStyle
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from personalcontrols.backend import Backend, thread_pool_submit
+from personalcontrols.config import CONFIG_PATH, STATE_PATH, load_config
+from personalcontrols.docker_cli import DockerCli
+from personalcontrols.gaming import GamingMode
+from personalcontrols.gpu import read_gpu
+from personalcontrols.host import read_host
 from personalcontrols.icons import tray_icon
+from personalcontrols.ollama import OllamaClient
+from personalcontrols.runner import run
 
 MAIN_QML = Path(__file__).parent / "qml" / "Main.qml"
 ROOT_PROPERTIES = ("corner", "screenName")
@@ -61,6 +70,14 @@ def create_tray(window: QObject) -> QSystemTrayIcon:
     return tray
 
 
+def show_tray_state(tray: QSystemTrayIcon, backend: Backend) -> None:
+    def update() -> None:
+        tray.setIcon(tray_icon(backend.view.get("trayState", "grey")))  # the view is {} before the first reading
+
+    backend.changed.connect(update)
+    update()
+
+
 def create_application(argv: list[str]) -> QApplication:
     app = QApplication(argv)
     # Plasma stores the icon's show or hide choice under its Id, which is the display name.
@@ -75,8 +92,23 @@ def create_application(argv: list[str]) -> QApplication:
 def main(argv: list[str]) -> int:
     app = create_application(argv)
     QQuickStyle.setStyle("org.kde.desktop")
+    config = load_config(CONFIG_PATH)
+    docker = DockerCli(run)
+    ollama = OllamaClient(config.ollama_url)
+    read_card = partial(read_gpu, run)
+    submit = thread_pool_submit()
+    backend = Backend(docker, ollama, GamingMode(STATE_PATH, docker, ollama, read_card), read_host, read_card, config,
+                      submit, lambda url: QDesktopServices.openUrl(QUrl(url)))
     engine = QQmlApplicationEngine()
-    window = load_window(engine, {"corner": "bottom-right", "screenName": ""})
+    window = load_window(engine, {"backend": backend, "corner": config.corner, "screenName": config.screen})
     tray = create_tray(window)
+    show_tray_state(tray, backend)
     tray.show()
-    return app.exec()
+    backend.refresh()
+    exit_code = app.exec()
+    tray.hide()
+    window.setProperty("visible", False)
+    app.processEvents()  # hides them now, not once the jobs are done
+    # A job that ends after the objects it reports to are gone would abort the process.
+    QThreadPool.globalInstance().waitForDone()
+    return exit_code

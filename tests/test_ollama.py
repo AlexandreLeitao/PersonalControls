@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from http.client import BadStatusLine, IncompleteRead, InvalidURL
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from personalcontrols.ollama import Model, OllamaClient, OllamaError, OllamaState, http_json
+from personalcontrols.ollama import Model, OllamaClient, OllamaError, OllamaState, http_json, with_installed
 
 BASE = "http://ollama.test:11434"
 NOW = datetime(2026, 12, 22, 23, 0, 0, tzinfo=timezone.utc)
@@ -125,6 +125,17 @@ class StateTest(ClientTestCase):
     def test_light_state_leaves_out_what_it_did_not_read(self):
         s = self.client(tags=TAGS, ps=PS).state(full=False)
         self.assertEqual(s, OllamaState(True, "", (Model("gemma4:e4b", 0, True, 7000, 1.0, 240),)))
+
+    def test_a_light_state_with_the_installed_models_is_like_a_full_one(self):
+        client = self.client(tags=TAGS, ps=PS)
+        nothing_loaded = self.client(tags=TAGS, ps={"models": []}).state()
+        self.assertEqual(with_installed(client.state(full=False), nothing_loaded), client.state())
+        self.assertEqual(with_installed(OllamaState(True, "", ()), client.state()), nothing_loaded)
+
+    def test_a_loaded_model_that_was_not_known_is_listed_too(self):
+        light = self.client(ps=PS).state(full=False)
+        self.assertEqual(with_installed(light, OllamaState(True, "0.40.25", ())),
+                         OllamaState(True, "0.40.25", light.models))
 
     def test_state_only_reads_and_each_read_has_a_short_timeout(self):
         self.client(tags=TAGS, ps=PS).state()

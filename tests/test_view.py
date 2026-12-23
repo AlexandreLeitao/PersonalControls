@@ -185,6 +185,20 @@ class BuildViewTest(ViewTestCase):
             with self.subTest(errors=errors):
                 self.assertEqual(build_view(s, None, [], errors)["errors"], expected)
 
+    def test_long_ids_in_errors_are_cut_as_docker_does(self):
+        digits = "0123456789ABcdef" * 4
+        for text, expected in (
+            (f"endpoint open-webui ({digits}): in use", "endpoint open-webui (0123456789AB): in use"),
+            (f"sha256:{digits[:32]} and {digits[1:]}", "sha256:0123456789AB and 123456789ABc"),
+            (f"no such id: {digits[:31]}", f"no such id: {digits[:31]}"),
+        ):
+            with self.subTest(text):
+                errors = dict.fromkeys(("docker", "ollama", "gaming"), text)
+                self.assertEqual(build_view(self.working_snapshot(), None, [], errors)["errors"],
+                                 dict.fromkeys(errors, expected))
+                s = replace(self.working_snapshot(), docker_error=text)
+                self.assertEqual(build_view(s, None, [], {})["errors"]["docker"], expected)
+
     def test_busy_is_passed_on_as_a_new_list(self):
         busy = ["model:gemma4:e4b", "container:ollama"]
         v = build_view(self.working_snapshot(), None, busy, {})

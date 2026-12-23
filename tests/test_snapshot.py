@@ -113,6 +113,12 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(s.ollama, OLLAMA)
         self.assertEqual(self.pc_calls, [])
 
+    def test_light_reading_with_every_model_reads_nothing_else_in_full(self):
+        s = collect(self.docker, self.ollama, self.read_host, self.read_gpu, full=False, every_model=True)
+        self.assertEqual(self.ollama.state_calls, [True])
+        self.assertEqual(self.docker.calls, ["engine_active", "containers"])
+        self.assertEqual((s.host, s.gpu, self.pc_calls), (None, None, []))
+
     def test_docker_error_is_reported_not_raised(self):
         self.docker.fail = CmdError("permission denied")
         s = collect(self.docker, self.ollama, self.read_host, self.read_gpu, full=True)

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Mapping, Sequence
 
 from personalcontrols.docker_cli import Container, Stat
@@ -43,11 +44,16 @@ def build_view(s: Snapshot, saved: Saved | None, busy: Sequence[str], errors: Ma
         "gaming": _gaming(s.containers, saved, busy),
         "busy": list(busy),
         "errors": {
-            "docker": errors.get("docker") or s.docker_error,
-            "ollama": errors.get("ollama", ""),
-            "gaming": errors.get("gaming", ""),
+            "docker": _short_ids(errors.get("docker") or s.docker_error),
+            "ollama": _short_ids(errors.get("ollama", "")),
+            "gaming": _short_ids(errors.get("gaming", "")),
         },
     }
+
+
+def _short_ids(error: str) -> str:
+    """Cuts long ids to 12 digits, as docker does: the reason comes after them and must fit in the window."""
+    return re.sub(r"([0-9a-fA-F]{12})[0-9a-fA-F]{20,}", r"\1", error)
 
 
 def _pill(s: Snapshot, saved: Saved | None) -> str:
@@ -122,7 +128,7 @@ def _container(container: Container, stat: Stat | None) -> dict:
 def _ollama(ollama: OllamaState) -> dict:
     count = len(ollama.models)
     header = "Ollama"
-    if ollama.version:  # a light reading has none, and lists only the loaded models
+    if ollama.version:  # empty when Ollama does not answer, or in a light reading that was not completed
         header += f" · {ollama.version}"
         if count > VISIBLE_MODELS:
             header += f" · {count} models"

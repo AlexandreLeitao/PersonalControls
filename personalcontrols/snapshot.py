@@ -26,8 +26,8 @@ class ProjectGroup:
 
 
 def collect(docker: DockerCli, ollama: OllamaClient, read_host: Callable[[], HostInfo],
-            read_gpu: Callable[[], GpuInfo | None], full: bool) -> Snapshot:
-    """Never raises. Without full only what the tray colour needs is read."""
+            read_gpu: Callable[[], GpuInfo | None], full: bool, every_model: bool = False) -> Snapshot:
+    """Never raises. Without full only what the tray colour needs is read, and with every_model all of Ollama."""
     docker_active = docker.engine_active()
     docker_error = ""
     containers: tuple[Container, ...] = ()
@@ -47,7 +47,7 @@ def collect(docker: DockerCli, ollama: OllamaClient, read_host: Callable[[], Hos
         stats=stats,
         host=_host_or_none(read_host) if full else None,
         gpu=read_gpu() if full else None,
-        ollama=ollama.state(full),
+        ollama=ollama.state(full or every_model),
     )
 
 

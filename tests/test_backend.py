@@ -21,7 +21,7 @@ from personalcontrols.config import Config
 from personalcontrols.docker_cli import Container
 from personalcontrols.gaming import GamingMode
 from personalcontrols.host import HostInfo
-from personalcontrols.ollama import Model, OllamaError
+from personalcontrols.ollama import Model, OllamaError, OllamaState
 
 
 def setUpModule():
@@ -125,6 +125,38 @@ class ReadingTest(BackendTestCase):
         self.assertIsNotNone(b.view["host"])                   # closing alone reads nothing
         b.refresh()
         self.assertIsNone(b.view["host"])
+
+    def test_a_light_reading_keeps_the_installed_models_and_the_version(self):
+        b = self.backend(submit=sync)
+        b.setWindowOpen(True); b.setWindowOpen(False)
+        self.ollama.unload("gemma4:e4b"); self.ollama.load("qwen3:8b")         # as another program does
+        b.refresh()
+        self.assertIsNone(b.view["host"])
+        self.assertEqual(b.view["ollama"]["header"], "Ollama · 0.40.25")
+        self.assertEqual([(model["name"], model["loaded"]) for model in b.view["ollama"]["models"]],
+                         [("qwen3:8b", True), ("gemma4:e4b", False)])
+
+    def test_the_installed_models_are_read_while_closed_until_they_are_known(self):
+        b = self.backend(submit=sync)
+        with patch.object(self.ollama, "state", wraps=self.ollama.state) as state:
+            self.ollama.reachable = False; b.refresh(); b.refresh()
+            self.ollama.reachable = True; b.refresh(); b.refresh()
+        self.assertEqual([call.args for call in state.call_args_list], [(True,), (True,), (True,), (False,)])
+        self.assertEqual(len(b.view["ollama"]["models"]), 2)
+        self.assertIsNone(b.view["host"])
+
+    def test_the_installed_models_are_those_of_the_last_full_answer(self):
+        b = self.backend(submit=sync); b.setWindowOpen(True)
+        only = Model("new:1b", 800, False, 0, 0.0, None)
+        with patch.object(self.ollama, "state", return_value=OllamaState(True, "0.41.0", (only,))):
+            b.refresh()
+        self.ollama.reachable = False
+        for is_open in (True, False):                          # no answer says nothing about them
+            b.setWindowOpen(is_open); b.refresh()
+            self.assertEqual((b.view["ollama"]["reachable"], b.view["ollama"]["models"]), (False, []))
+        self.ollama.reachable = True; b.refresh()
+        self.assertEqual(b.view["ollama"]["header"], "Ollama · 0.41.0")
+        self.assertEqual([model["name"] for model in b.view["ollama"]["models"]], ["gemma4:e4b", "new:1b"])
 
     def test_opening_the_window_during_a_light_reading_ends_with_a_full_one(self):
         held = Held(); b = self.backend(submit=held)
