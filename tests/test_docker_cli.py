@@ -5,6 +5,10 @@ from personalcontrols.runner import CmdError, CmdResult
 
 PS = "ollama\trunning\taistack\nopen-webui\texited\taistack\nscratch\trunning\t\n"
 STATS = "ollama\t4.20%\t2.473GiB / 31.26GiB\nscratch\t--\t0B / 0B\n"
+PORT_TAKEN = (
+    "Error response from daemon: failed to set up container networking: driver failed programming external "
+    "connectivity on endpoint open-webui (8a1f): Bind for 127.0.0.1:3000 failed: port is already allocated"
+)
 
 
 class FakeRun:
@@ -130,6 +134,34 @@ class ActionTest(unittest.TestCase):
         with self.assertRaises(CmdError) as cm:
             DockerCli(fake).wake()
         self.assertEqual(str(cm.exception), "Cannot connect to the Docker daemon")
+
+    def start_errors(self, stderr):
+        """The error text of both ways to start a container, for the same docker output."""
+        texts = []
+        for start in (lambda d: d.container_action("open-webui", "start"),
+                      lambda d: d.start_many(["open-webui", "ollama"])):
+            with self.assertRaises(CmdError) as cm:
+                start(DockerCli(FakeRun(CmdResult(1, "", stderr))))
+            texts.append(str(cm.exception))
+        return texts
+
+    def test_failed_start_gives_the_reason_not_the_summary(self):
+        for prefix in ("", "Error: "):
+            with self.subTest(prefix):
+                stderr = f"{PORT_TAKEN}\n{prefix}failed to start containers: open-webui\n"
+                self.assertEqual(self.start_errors(stderr), [PORT_TAKEN] * 2)
+
+    def test_failed_start_gives_every_reason_on_one_line(self):
+        missing = "Error response from daemon: No such container: ollama"
+        stderr = f"{PORT_TAKEN}\n{missing}\n\nfailed to start containers: open-webui, ollama\n"
+        self.assertEqual(self.start_errors(stderr), [f"{PORT_TAKEN}; {missing}"] * 2)
+
+    def test_failed_start_keeps_a_summary_that_stands_alone(self):
+        summary = "failed to start containers: open-webui"
+        self.assertEqual(self.start_errors(f"{summary}\n"), [summary] * 2)
+
+    def test_failed_start_without_output_gives_the_exit_code(self):
+        self.assertEqual(self.start_errors(""), ["exit code 1"] * 2)
 
 
 class CommandTest(unittest.TestCase):

@@ -1,10 +1,13 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from personalcontrols.runner import Run, check
 
 ACTIONS = ("start", "stop", "restart")
 ACTION_TIMEOUT = 120
+
+# docker start ends a failure with this line, which names the containers but not the reason.
+START_SUMMARY = ("failed to start containers:", "Error: failed to start containers:")
 
 # docker itself turns the \t in a format into a tab.
 PS_FORMAT = r'{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}'
@@ -51,6 +54,12 @@ def _rows(output: str) -> list[list[str]]:
     return [row for row in rows if len(row) == 3]
 
 
+def _start_reasons(stderr: str) -> str:
+    """Every reason docker start gave, on one line; its summary only when there is nothing else."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    return "; ".join([line for line in lines if not line.startswith(START_SUMMARY)] or lines)
+
+
 def _checked_action(action: str) -> str:
     if action not in ACTIONS:
         raise ValueError(f"unknown action: {action}")
@@ -84,13 +93,17 @@ class DockerCli:
         }
 
     def container_action(self, name: str, action: str) -> None:
-        self._docker(_checked_action(action), name, timeout=ACTION_TIMEOUT)
+        if _checked_action(action) == "start":
+            self.start_many([name])
+        else:
+            self._docker(action, name, timeout=ACTION_TIMEOUT)
 
     def project_action(self, project: str, action: str) -> None:
         self._docker("compose", "-p", project, _checked_action(action), timeout=ACTION_TIMEOUT)
 
     def start_many(self, names: list[str]) -> None:
-        self._docker("start", *names, timeout=ACTION_TIMEOUT)
+        result = self._run(["docker", "start", *names], ACTION_TIMEOUT)
+        check(replace(result, stderr=_start_reasons(result.stderr)))
 
     def _docker(self, *args: str, timeout: float) -> str:
         return check(self._run(["docker", *args], timeout)).stdout
