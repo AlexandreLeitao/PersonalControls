@@ -32,7 +32,10 @@ class _Relay(QObject):
 
     @pyqtSlot(object, object, object)
     def _deliver(self, callback: Callable, result: object, error: Exception | None) -> None:
-        callback(result, error)
+        try:
+            callback(result, error)
+        except Exception as failure:  # PyQt ends the app when an exception leaves a slot
+            print(f"personalcontrols: callback failed: {failure!r}", file=sys.stderr)
 
 
 class _Job(QRunnable):
@@ -211,7 +214,10 @@ class Backend(QObject):
 
     def _rebuild(self) -> None:
         if self._snapshot is not None:
-            self._view = build_view(self._snapshot, self._gaming.saved(), self._busy, self._errors)
+            try:
+                self._view = build_view(self._snapshot, self._gaming.saved(), self._busy, self._errors)
+            except Exception as error:  # every slot and callback comes through here; the previous view stays
+                print(f"personalcontrols: view failed: {error!r}", file=sys.stderr)
         self.changed.emit()
 
     # The rest runs in jobs, off the interface thread.

@@ -4,12 +4,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import contextlib
 import io
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PyQt6 import sip
 from PyQt6.QtCore import QThreadPool
 from PyQt6.QtWidgets import QApplication
 from test_gaming import FakeDocker, FakeOllama, gpu
@@ -145,6 +147,20 @@ class ReadingTest(BackendTestCase):
         self.docker.stop_all(); b.refresh()
         self.assertEqual(self.running(b), {"ollama": False, "open-webui": False})
 
+    def test_a_view_that_cannot_be_built_keeps_the_previous_one(self):
+        b = self.backend(submit=sync); b.refresh()
+        before, seen = b.view, []
+        b.changed.connect(lambda: seen.append(b.view))
+        self.docker.stop_all()                                 # else reconcile clears the damaged file
+        self.path.write_text('{"containers": ["ollama"], "freed_vram_mib": null, "freed_ram_bytes": 1%s}' % ("0" * 400))
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            b.refresh()
+        self.assertRegex(stderr.getvalue(), r"\Apersonalcontrols: view failed: OverflowError\(.*\)\n\Z")
+        self.assertEqual(b.view, before)
+        self.assertEqual(seen, [before])
+        self.path.unlink(); b.refresh()
+        self.assertEqual(self.running(b), {"ollama": False, "open-webui": False})
+
     def test_changed_is_emitted_for_every_new_view(self):
         held = Held(); b = self.backend(submit=held)
         seen = []
@@ -225,6 +241,20 @@ class ActionTest(BackendTestCase):
         held.release(0)
         self.assertEqual(self.running(b), {"ollama": False, "open-webui": True, "scratch": True})
         self.assertEqual(held.jobs, [])
+
+    def test_an_action_runs_and_ends_although_the_view_cannot_be_built(self):
+        held = Held(); b = self.backend(submit=held)
+        b.refresh(); held.release()
+        with patch("personalcontrols.backend.build_view", side_effect=OverflowError("too large")):
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                b.containerAction("ollama", "stop")
+                self.assertEqual(len(held.jobs), 1)
+                held.release()                                 # the action, then the reading
+        self.assertEqual(self.log, ["container stop ollama"])
+        self.assertEqual(stderr.getvalue(), "personalcontrols: view failed: OverflowError('too large')\n" * 3)
+        b.containerAction("ollama", "start")                   # the key is free again
+        self.assertEqual(b.view["busy"], ["container:ollama"])
+        self.assertEqual(self.running(b), {"ollama": False, "open-webui": True})
 
     def test_a_sleeping_engine_is_not_woken_by_an_action(self):
         self.docker.active = False
@@ -456,6 +486,17 @@ class ThreadPoolSubmitTest(unittest.TestCase):
         self.finish_jobs(); app.processEvents()
         self.assertEqual([error for _, error, _ in self.outcomes], [None, None])
 
+    def test_an_exception_in_a_callback_does_not_leave_it(self):
+        def fail(result, error):
+            raise RuntimeError("odd")
+
+        # With the default hook PyQt would end the test run instead of calling it.
+        with patch.object(sys, "excepthook") as hook, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.submit(int, fail)
+            self.finish_jobs(); app.processEvents()
+        hook.assert_not_called()
+        self.assertEqual(stderr.getvalue(), "personalcontrols: callback failed: RuntimeError('odd')\n")
+
 
 class ThreadPoolBackendTest(BackendTestCase):
     def test_an_action_and_its_reading(self):
@@ -467,6 +508,16 @@ class ThreadPoolBackendTest(BackendTestCase):
             app.processEvents()
         self.assertEqual(b.view_busy(), [])
         self.assertEqual(self.running(b), {"ollama": False, "open-webui": True})
+
+    def test_a_reading_that_lands_after_the_backend_is_deleted(self):
+        b = self.backend(submit=thread_pool_submit())
+        with patch.object(sys, "excepthook") as hook, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            b.refresh()
+            sip.delete(b)
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+            app.processEvents()
+        hook.assert_not_called()
+        self.assertRegex(stderr.getvalue(), r"\Apersonalcontrols: callback failed: RuntimeError\(.*deleted.*\)\n\Z")
 
 
 if __name__ == "__main__":
