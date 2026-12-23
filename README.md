@@ -2,6 +2,10 @@
 
 A small tray app for KDE Plasma. It shows what Docker, Ollama and the PC are doing. It starts and stops containers, loads and unloads models, and frees the PC for a game with one click.
 
+![Two views of the window: on the left, containers running and a model loaded; on the right, gaming mode with everything stopped](screenshots/window.png)
+
+Left: at work. Right: in gaming mode. The data in the picture is made up.
+
 ## What you need
 
 - KDE Plasma on Wayland.
