@@ -1,0 +1,233 @@
+import sys
+from collections.abc import Callable
+from functools import partial
+
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
+
+from personalcontrols.config import Config
+from personalcontrols.docker_cli import ACTIONS, DockerCli
+from personalcontrols.gaming import GamingMode, NothingRunning
+from personalcontrols.gpu import GpuInfo
+from personalcontrols.host import HostInfo
+from personalcontrols.ollama import OllamaClient
+from personalcontrols.runner import CmdError
+from personalcontrols.snapshot import Snapshot, collect
+from personalcontrols.view import build_view
+
+REFRESH_OPEN_MS = 2000
+REFRESH_CLOSED_MS = 10000
+
+# Runs the job, then calls back with its result and None, or with None and its exception.
+Submit = Callable[[Callable[[], object], Callable[[object, Exception | None], None]], None]
+
+
+class _Relay(QObject):
+    """Belongs to the interface thread, so an outcome emitted on another thread is delivered there."""
+
+    finished = pyqtSignal(object, object, object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.finished.connect(self._deliver)
+
+    @pyqtSlot(object, object, object)
+    def _deliver(self, callback: Callable, result: object, error: Exception | None) -> None:
+        callback(result, error)
+
+
+class _Job(QRunnable):
+    def __init__(self, relay: _Relay, job: Callable[[], object], callback: Callable) -> None:
+        super().__init__()
+        self._relay = relay
+        self._job = job
+        self._callback = callback
+
+    def run(self) -> None:
+        try:
+            result = self._job()
+        except Exception as error:
+            self._relay.finished.emit(self._callback, None, error)
+        else:
+            self._relay.finished.emit(self._callback, result, None)
+
+
+def thread_pool_submit() -> Submit:
+    """Call it on the interface thread, and keep what it returns until the last callback."""
+    relay = _Relay()
+
+    def submit(job: Callable[[], object], callback: Callable[[object, Exception | None], None]) -> None:
+        QThreadPool.globalInstance().start(_Job(relay, job, callback))
+
+    return submit
+
+
+def _one_line(error: Exception) -> str:
+    return " ".join(str(error).split()) or type(error).__name__
+
+
+class Backend(QObject):
+    """What the window and the menu show and can do. Everything that may take time goes through submit."""
+
+    changed = pyqtSignal()
+
+    def __init__(self, docker: DockerCli, ollama: OllamaClient, gaming: GamingMode,
+                 read_host: Callable[[], HostInfo], read_gpu: Callable[[], GpuInfo | None], config: Config,
+                 submit: Submit, open_url: Callable[[str], None], parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._docker = docker
+        self._ollama = ollama
+        self._gaming = gaming
+        self._read_host = read_host
+        self._read_gpu = read_gpu
+        self._config = config
+        self._submit = submit
+        self._open_url = open_url
+        self._snapshot: Snapshot | None = None
+        self._view: dict = {}
+        self._busy: list[str] = []
+        self._errors: dict[str, str] = {}
+        self._window_open = False
+        self._reading = False
+        self._stale = False  # the reading in flight started too early to be shown
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start(REFRESH_CLOSED_MS)
+
+    @pyqtProperty("QVariant", notify=changed)
+    def view(self) -> dict:
+        return self._view
+
+    def view_busy(self) -> list[str]:
+        return self._view["busy"] if self._view else list(self._busy)
+
+    @pyqtSlot(bool)
+    def setWindowOpen(self, is_open: bool) -> None:
+        self._window_open = is_open
+        self._timer.setInterval(REFRESH_OPEN_MS if is_open else REFRESH_CLOSED_MS)
+        if is_open:
+            self._refresh_from_now()
+
+    @pyqtSlot()
+    def refresh(self) -> None:
+        if self._reading:
+            return
+        self._reading = True
+        self._submit(partial(collect, self._docker, self._ollama, self._read_host, self._read_gpu, self._window_open),
+                     self._reading_done)
+
+    @pyqtSlot(str, str)
+    def containerAction(self, name: str, action: str) -> None:
+        self._act(f"container:{name}", "docker", partial(self._if_awake, self._docker.container_action, name, action))
+
+    @pyqtSlot(str, str)
+    def projectAction(self, project: str, action: str) -> None:
+        self._act(f"project:{project}", "docker", partial(self._if_awake, self._docker.project_action, project, action))
+
+    @pyqtSlot()
+    def startDocker(self) -> None:
+        self._act("docker", "docker", self._docker.wake)
+
+    @pyqtSlot(str)
+    def loadModel(self, name: str) -> None:
+        self._act(f"model:{name}", "ollama", partial(self._ollama.load, name))
+
+    @pyqtSlot(str)
+    def unloadModel(self, name: str) -> None:
+        self._act(f"model:{name}", "ollama", partial(self._ollama.unload, name))
+
+    @pyqtSlot()
+    def unloadAll(self) -> None:
+        self._act("ollama", "ollama", self._ollama.unload_all)
+
+    @pyqtSlot()
+    def enterGaming(self) -> None:
+        # A container on its way up or down could be missed by the saved list and run during the game.
+        if not any(key == "docker" or key.startswith(("container:", "project:")) for key in self._busy):
+            self._act("gaming", "gaming", self._enter_gaming)
+
+    @pyqtSlot()
+    def leaveGaming(self) -> None:
+        self._act("gaming", "gaming", self._leave_gaming)
+
+    @pyqtSlot()
+    def openWebUi(self) -> None:
+        try:
+            self._open_url(self._config.webui_url)
+        except Exception as error:  # PyQt ends the app when an exception leaves a slot
+            self._errors["gaming"] = _one_line(error)  # shown in the footer, where the button is
+            self._rebuild()
+
+    @pyqtSlot(str)
+    def menuAction(self, item_id: str) -> None:
+        """Takes the ids of view.menu_items and ignores the ones that are not the backend's."""
+        slots = {"gaming:enter": self.enterGaming, "gaming:leave": self.leaveGaming,
+                 "ollama:unload_all": self.unloadAll, "webui": self.openWebUi}
+        if item_id in slots:
+            slots[item_id]()
+        elif item_id.startswith("project:"):
+            name, _, action = item_id.removeprefix("project:").rpartition(":")  # a name may contain ":"
+            if name and action in ACTIONS:
+                self.projectAction(name, action)
+
+    def _act(self, key: str, section: str, job: Callable[[], object]) -> None:
+        if key in self._busy or "gaming" in self._busy:
+            return
+        self._busy.append(key)
+        self._errors[section] = ""
+        self._rebuild()
+        self._submit(job, partial(self._action_done, key, section))
+
+    def _action_done(self, key: str, section: str, _result: object, error: Exception | None) -> None:
+        self._busy.remove(key)
+        if error is not None:
+            self._errors[section] = _one_line(error)
+        self._rebuild()
+        self._refresh_from_now()
+
+    def _refresh_from_now(self) -> None:
+        """Like refresh, but a reading in flight does not count: another one follows it."""
+        self._stale = self._reading
+        self.refresh()
+
+    def _reading_done(self, snapshot: Snapshot | None, error: Exception | None) -> None:
+        self._reading = False
+        if self._stale:
+            self._refresh_from_now()
+        elif error is not None:
+            print(f"personalcontrols: reading failed: {error!r}", file=sys.stderr)
+        else:
+            self._snapshot = snapshot
+            self._reconcile(snapshot)
+            self._rebuild()
+
+    def _reconcile(self, snapshot: Snapshot) -> None:
+        # Without a container list it would seem that none of the saved containers exists any more.
+        if "gaming" in self._busy or not snapshot.docker_active or snapshot.docker_error:
+            return
+        try:
+            self._gaming.reconcile(snapshot.containers)
+        except Exception as error:  # PyQt ends the app when an exception leaves a callback
+            self._errors["gaming"] = _one_line(error)
+
+    def _rebuild(self) -> None:
+        if self._snapshot is not None:
+            self._view = build_view(self._snapshot, self._gaming.saved(), self._busy, self._errors)
+        self.changed.emit()
+
+    # The rest runs in jobs, off the interface thread.
+
+    def _if_awake(self, docker_action: Callable[[str, str], None], name: str, action: str) -> None:
+        if not self._docker.engine_active():  # any docker command would wake it
+            raise CmdError("The Docker engine is not running.")
+        docker_action(name, action)
+
+    def _enter_gaming(self) -> None:
+        try:
+            self._gaming.enter()
+        except NothingRunning:
+            raise CmdError("Nothing is running.") from None
+
+    def _leave_gaming(self) -> None:
+        missing = self._gaming.leave()
+        if missing:
+            raise CmdError(f"No longer exists: {', '.join(missing)}")

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from personalcontrols.docker_cli import Container, Stat
 from personalcontrols.gaming import GamingMode, NothingRunning, Saved
 from personalcontrols.gpu import GpuInfo
-from personalcontrols.ollama import OllamaError
+from personalcontrols.ollama import Model, OllamaError, OllamaState
 from personalcontrols.runner import CmdError
 
 
@@ -77,16 +77,40 @@ class FakeDocker:
 
 
 class FakeOllama:
-    """OllamaClient without Ollama. Set fail to the error that unload_all should raise."""
+    """OllamaClient without Ollama. Actions are logged; readings are not. Set fail to the error that
+    every action should raise."""
 
-    def __init__(self, log):
+    def __init__(self, log, models=()):
         self.log = log
         self.fail = None
+        self._models = {model.name: model for model in models}
+
+    def state(self, full=True):
+        if full:
+            return OllamaState(True, "0.40.25", tuple(self._models.values()))
+        loaded = tuple(replace(model, size_disk=0) for model in self._models.values() if model.loaded)
+        return OllamaState(True, "", loaded)
+
+    def load(self, name):
+        self._act(f"load {name}")
+        self._models[name] = replace(self._models[name], loaded=True, size_vram=1000, gpu_share=1.0, expires_in_s=300)
+
+    def unload(self, name):
+        self._act(f"unload {name}")
+        self._set_unloaded([name])
 
     def unload_all(self):
-        self.log.append("unload_all")
+        self._act("unload_all")
+        self._set_unloaded(list(self._models))
+
+    def _act(self, entry):
+        self.log.append(entry)
         if self.fail is not None:
             raise self.fail
+
+    def _set_unloaded(self, names):
+        for name in names:
+            self._models[name] = Model(name, self._models[name].size_disk, False, 0, 0.0, None)
 
 
 def gpu(vram_used_mib):
