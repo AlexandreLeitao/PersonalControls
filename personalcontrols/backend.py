@@ -88,6 +88,7 @@ class Backend(QObject):
         self._snapshot: Snapshot | None = None
         self._view: dict = {}
         self._busy: list[str] = []
+        self._settling: list[str] = []  # finished, but shown as busy until a reading shows what they did
         self._errors: dict[str, str] = {}
         self._window_open = False
         self._reading = False
@@ -182,6 +183,7 @@ class Backend(QObject):
 
     def _action_done(self, key: str, section: str, _result: object, error: Exception | None) -> None:
         self._busy.remove(key)
+        self._settling.append(key)
         if error is not None:
             self._errors[section] = _one_line(error)
         self._rebuild()
@@ -196,12 +198,14 @@ class Backend(QObject):
         self._reading = False
         if self._stale:
             self._refresh_from_now()
-        elif error is not None:
+            return
+        self._settling.clear()
+        if error is not None:
             print(f"personalcontrols: reading failed: {error!r}", file=sys.stderr)
         else:
             self._snapshot = snapshot
             self._reconcile(snapshot)
-            self._rebuild()
+        self._rebuild()
 
     def _reconcile(self, snapshot: Snapshot) -> None:
         # Without a container list it would seem that none of the saved containers exists any more.
@@ -214,8 +218,9 @@ class Backend(QObject):
 
     def _rebuild(self) -> None:
         if self._snapshot is not None:
+            busy = list(dict.fromkeys(self._busy + self._settling))  # a key that started again is in both
             try:
-                self._view = build_view(self._snapshot, self._gaming.saved(), self._busy, self._errors)
+                self._view = build_view(self._snapshot, self._gaming.saved(), busy, self._errors)
             except Exception as error:  # every slot and callback comes through here; the previous view stays
                 print(f"personalcontrols: view failed: {error!r}", file=sys.stderr)
         self.changed.emit()

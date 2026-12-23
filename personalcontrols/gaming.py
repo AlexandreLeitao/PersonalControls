@@ -20,6 +20,10 @@ class Saved:
     freed_ram_bytes: int
 
 
+def _is_amount(value: object) -> bool:
+    return type(value) is int and 0 <= value < 2**63  # the view cannot turn every larger number into text
+
+
 class NothingRunning(Exception):
     """There is no running container, so there is nothing to stop."""
 
@@ -47,7 +51,7 @@ class GamingMode:
         names, vram, ram = (values.get(key) for key in ("containers", "freed_vram_mib", "freed_ram_bytes"))
         if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
             return None
-        if type(ram) is not int or (vram is not None and type(vram) is not int):
+        if not _is_amount(ram) or (vram is not None and not _is_amount(vram)):
             return None
         return Saved(tuple(names), vram, ram)
 

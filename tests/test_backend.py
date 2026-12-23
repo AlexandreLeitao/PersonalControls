@@ -151,14 +151,14 @@ class ReadingTest(BackendTestCase):
         b = self.backend(submit=sync); b.refresh()
         before, seen = b.view, []
         b.changed.connect(lambda: seen.append(b.view))
-        self.docker.stop_all()                                 # else reconcile clears the damaged file
-        self.path.write_text('{"containers": ["ollama"], "freed_vram_mib": null, "freed_ram_bytes": 1%s}' % ("0" * 400))
-        with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            b.refresh()
-        self.assertRegex(stderr.getvalue(), r"\Apersonalcontrols: view failed: OverflowError\(.*\)\n\Z")
+        self.docker.stop_all()
+        with patch("personalcontrols.backend.build_view", side_effect=OverflowError("too large")):
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                b.refresh()
+        self.assertEqual(stderr.getvalue(), "personalcontrols: view failed: OverflowError('too large')\n")
         self.assertEqual(b.view, before)
         self.assertEqual(seen, [before])
-        self.path.unlink(); b.refresh()
+        b.refresh()
         self.assertEqual(self.running(b), {"ollama": False, "open-webui": False})
 
     def test_changed_is_emitted_for_every_new_view(self):
@@ -168,7 +168,7 @@ class ReadingTest(BackendTestCase):
         b.refresh(); self.assertEqual(seen, [])
         held.release(); self.assertEqual(seen, [("Model loaded", [])])
         b.unloadAll(); self.assertEqual(seen[1:], [("Model loaded", ["ollama"])])
-        held.release(); self.assertEqual(seen[2:], [("Model loaded", []), ("Running", [])])
+        held.release(); self.assertEqual(seen[2:], [("Model loaded", ["ollama"]), ("Running", [])])
 
     def test_qml_can_read_the_view(self):
         b = self.backend(submit=sync); b.setWindowOpen(True)
@@ -241,6 +241,48 @@ class ActionTest(BackendTestCase):
         held.release(0)
         self.assertEqual(self.running(b), {"ollama": False, "open-webui": True, "scratch": True})
         self.assertEqual(held.jobs, [])
+
+    def test_a_finished_action_is_shown_as_busy_until_its_reading_lands(self):
+        held = Held(); b = self.backend(submit=held)
+        b.refresh(); held.release()
+        b.containerAction("ollama", "stop")
+        b.refresh()                                            # started before the action is done
+        held.release(0)
+        self.assertEqual(self.running(b), {"ollama": True, "open-webui": True})
+        self.assertEqual(b.view["busy"], ["container:ollama"])
+        held.release(0)                                        # the early reading, which is dropped
+        b.loadModel("qwen3:8b")                                # rebuilds the view
+        self.assertCountEqual(b.view["busy"], ["container:ollama", "model:qwen3:8b"])
+        held.release(0)
+        self.assertEqual(self.running(b), {"ollama": False, "open-webui": True})
+        self.assertEqual(b.view["busy"], ["model:qwen3:8b"])
+
+    def test_a_reading_that_ends_in_an_error_releases_the_finished_action(self):
+        held = Held(); b = self.backend(submit=held)
+        b.refresh(); held.release()
+        b.containerAction("ollama", "stop"); held.release(0)
+        seen = []
+        b.changed.connect(lambda: seen.append(b.view["busy"]))
+        with patch.object(self.docker, "engine_active", side_effect=RuntimeError("odd")):
+            with contextlib.redirect_stderr(io.StringIO()):
+                held.release()
+        self.assertEqual(seen, [[]])
+
+    def test_a_finished_action_that_starts_again_stays_busy_until_its_own_reading_lands(self):
+        for first in (0, 1):                                   # what ends first: the reading or the second action
+            with self.subTest(first):
+                held = Held(); b = self.backend(submit=held)
+                b.refresh(); held.release()
+                b.containerAction("ollama", "stop"); held.release(0)
+                b.containerAction("ollama", "start")
+                self.assertEqual(len(held.jobs), 2)            # it is not ignored
+                self.assertEqual(b.view["busy"], ["container:ollama"])
+                for index in (first, 0):
+                    held.release(index)
+                    self.assertEqual(b.view["busy"], ["container:ollama"])
+                held.release(0)
+                self.assertEqual(b.view["busy"], [])
+                self.assertEqual(held.jobs, [])
 
     def test_an_action_runs_and_ends_although_the_view_cannot_be_built(self):
         held = Held(); b = self.backend(submit=held)

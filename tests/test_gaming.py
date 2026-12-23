@@ -405,7 +405,9 @@ class SavedTest(GamingTestCase):
         wrong = (
             {"containers": []}, {"containers": None}, {"containers": {"ollama": 1}}, {"containers": ["ollama", None]},
             {"freed_vram_mib": "6500"}, {"freed_vram_mib": 6500.5}, {"freed_vram_mib": True}, {"freed_vram_mib": []},
+            {"freed_vram_mib": -1}, {"freed_vram_mib": 2**63}, {"freed_vram_mib": 10**400},
             {"freed_ram_bytes": None}, {"freed_ram_bytes": "3000"}, {"freed_ram_bytes": 0.5}, {"freed_ram_bytes": True},
+            {"freed_ram_bytes": -1}, {"freed_ram_bytes": 2**63}, {"freed_ram_bytes": 10**400},
         )
         for change in wrong:
             with self.subTest(change):
