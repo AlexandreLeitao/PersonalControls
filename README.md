@@ -118,3 +118,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests use stand-ins for Docker and Ollama. They do not touch your containers or models.
+
+## License
+
+PersonalControls is free software under the GNU General Public License, version 3 or later. The full text is in [LICENSE](LICENSE). It comes with no warranty.
