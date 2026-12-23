@@ -14,11 +14,11 @@ from unittest.mock import patch
 from PyQt6.QtCore import QLoggingCategory, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
-from PyQt6.QtQuickControls2 import QQuickStyle
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from personalcontrols import __version__
 from personalcontrols.app import instance_name, load_window
 from personalcontrols.autostart import ICON_SVG, WORKDIR, desktop_entry
 from personalcontrols.icons import tray_icon
@@ -100,7 +100,7 @@ print(app.applicationDisplayName())
 def setUpModule():
     global app
     app = QApplication.instance() or QApplication([])
-    QQuickStyle.setStyle("org.kde.desktop")
+    os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
     # Offscreen, layer-shell-qt warns that every window it shows is not a Wayland one.
     QLoggingCategory.setFilterRules("layershellqt.warning=false")
 
@@ -134,6 +134,11 @@ class ApplicationTest(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), [str(entry), str(icon)])
             self.assertEqual({path for path in Path(home).rglob("*") if path.is_file()}, {entry, icon})
             self.assertEqual(entry.read_text(encoding="utf-8"), desktop_entry(sys.executable, WORKDIR))
+
+    def test_version_needs_no_display(self):
+        result = subprocess.run([sys.executable, "-m", "personalcontrols", "--version"], cwd=ROOT,
+                                env={"QT_QPA_PLATFORM": "none"}, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, f"PersonalControls {__version__}\n", ""))
 
     def test_every_start_by_a_user_has_the_same_name(self):
         name = f"personalcontrols-{os.getuid()}"

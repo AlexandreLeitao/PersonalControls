@@ -8,9 +8,9 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QStandardPaths, QThreadPool, QUrl
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QScreen
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlProperty, qmlContext
-from PyQt6.QtQuickControls2 import QQuickStyle
 from PyQt6.QtWidgets import QApplication
 
+from personalcontrols import __version__
 from personalcontrols.autostart import ICON_PATH, MENU_PATH, WORKDIR, install_menu_entry
 from personalcontrols.backend import Backend, thread_pool_submit
 from personalcontrols.config import CONFIG_PATH, STATE_PATH, load_config
@@ -91,6 +91,9 @@ def instance_name() -> str:
 
 def main(argv: list[str]) -> int:
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Python's own handler waits for the next slot, and then aborts
+    if "--version" in argv[1:]:
+        print(f"PersonalControls {__version__}")
+        return 0
     if "--install" in argv[1:]:
         install_menu_entry(sys.executable, WORKDIR, run)
         print(MENU_PATH, ICON_PATH, sep="\n")
@@ -99,7 +102,7 @@ def main(argv: list[str]) -> int:
     server = acquire_single_instance(instance_name(), lambda: window.open())
     if server is None:
         return 0
-    QQuickStyle.setStyle("org.kde.desktop")
+    os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"  # QQuickStyle is only in PyQt6 6.12 and later
     config = load_config(CONFIG_PATH)
     docker = DockerCli(run)
     ollama = OllamaClient(config.ollama_url)

@@ -16,7 +16,6 @@ from PyQt6.QtCore import QLoggingCategory, QObject, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlExpression, QQmlProperty, qmlContext
 from PyQt6.QtQuick import QQuickItem  # noqa: F401 (without this import PyQt knows items only as QObjects)
-from PyQt6.QtQuickControls2 import QQuickStyle
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from test_app_smoke import ROOT, TWO_SCREENS
@@ -69,8 +68,7 @@ print(json.dumps(heights))
 def setUpModule():
     global app
     app = QApplication.instance() or QApplication([])
-    if QQuickStyle.name() != "org.kde.desktop":  # another test file may have loaded QML already
-        QQuickStyle.setStyle("org.kde.desktop")
+    os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
     # Offscreen, layer-shell-qt warns that every window it shows is not a Wayland one.
     QLoggingCategory.setFilterRules("layershellqt.warning=false")
 

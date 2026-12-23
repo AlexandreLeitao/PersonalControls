@@ -63,7 +63,8 @@ match command:
 DRIVE_MAIN = """
 import json, os, subprocess, sys, time, traceback
 from pathlib import Path
-from PyQt6.QtCore import QTimer
+sys.modules["PyQt6.QtQuickControls2"] = None                   # PyQt6 has it only since 6.12
+from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import QApplication
 from personalcontrols import app
 
@@ -104,6 +105,8 @@ def steps(tray, window):
     QApplication.instance().aboutToQuit.connect(lambda: (world / "quitting").touch())
     yield lambda: window.property("source").property("view")
     seen["first reading"] = window.property("source").property("view")["pill"]
+    names = {item.metaObject().className() for item in window.findChildren(QObject)}
+    seen["KDE style"] = "KQuickStyleItem" in names             # it draws the buttons of that style only
     seen["icon, window"] = [tray.icon.isVisible(), window.property("visible")]
     second = subprocess.Popen([sys.executable, "-m", "personalcontrols"],
                               env=os.environ | {"TMPDIR": str(world / "other-tmp")})
@@ -198,6 +201,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual((app.returncode, errors), (0, ""))
         self.assertEqual(json.loads(output), {
             "first reading": "Model loaded",
+            "KDE style": True,
             "icon, window": [True, False],
             "second start": 0,                                 # and it opened the window of the first
             "opened": "http://webui.test",
