@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Each system installs what the README says, so that a wrong package name fails here.
+  tests:
+    name: Tests on ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: "archlinux:latest", refresh: "pacman -Syu --noconfirm", install: "pacman -S", yes: "--noconfirm", for-tests: ttf-dejavu}
+          - {system: "fedora:44", refresh: "true", install: "dnf install", yes: "-y"}
+          - {system: "fedora:45", refresh: "true", install: "dnf install", yes: "-y"}
+          - {system: "ubuntu:26.04", refresh: "apt-get update", install: "apt install", yes: "-y", for-tests: python3-pyqt6.qtsvg}
+          - {system: "debian:testing", refresh: "apt-get update", install: "apt install", yes: "-y", for-tests: python3-pyqt6.qtsvg}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the packages from the README
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          ${{ matrix.refresh }}
+          line=$(sed -n 's/^ *sudo \(${{ matrix.install }}\) /\1 ${{ matrix.yes }} /p' README.md)
+          echo "$line"
+          $line ${{ matrix.for-tests }}
+      - name: Run the tests
+        env:
+          LANG: C.UTF-8
+        run: python3 -m unittest discover -s tests -v
+
+  arch-package:
+    name: Arch package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and install it as the README says
+        run: |
+          pacman -Syu --noconfirm
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+          install -o builder -d /tmp/package
+          install -o builder packaging/arch/PKGBUILD /tmp/package
+          cd /tmp/package
+          sudo -u builder env LANG=C.UTF-8 makepkg -si --noconfirm
+      - name: Start the installed command
+        run: personalcontrols --version

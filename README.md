@@ -11,11 +11,30 @@ Left: at work. Right: in gaming mode. The data in the picture is made up.
 - KDE Plasma 6.6 or newer, on Wayland.
 - The system packages from the next section.
 - The `docker` command, working without a password.
-- `nvidia-smi` for the graphics card numbers. Without it the window says "No data" there.
+- An NVIDIA card with `nvidia-smi`, if you want the graphics card numbers.
 
-So far the app is tested on one PC: CachyOS, which is based on Arch, with Plasma 6.8 and an NVIDIA card. The package names for Fedora, Debian and Ubuntu come from their package lists, but nobody has tried the app there yet. If you do, please [say how it went](https://github.com/AlexandreLeitao/PersonalControls/issues).
+**AMD and Intel graphics cards are not supported yet.** The app still runs, and containers, models and Gaming mode work the same. Only the GPU and video memory meters say "No data".
+
+So far the app has been used on one PC only: CachyOS, which is based on Arch, with Plasma 6.8 and an NVIDIA card. Its tests also run on Fedora, Ubuntu and Debian testing, but nobody has used it on a real desktop there yet. If you do, please [say how it went](https://github.com/AlexandreLeitao/PersonalControls/issues).
 
 ## Install it
+
+### As a package, on Arch
+
+This also works on systems based on Arch, such as CachyOS. In a new, empty folder, run:
+
+```
+curl -LO https://raw.githubusercontent.com/AlexandreLeitao/PersonalControls/master/packaging/arch/PKGBUILD
+makepkg -si
+```
+
+This builds the latest release and installs it with the packages it needs. PersonalControls is then in the application launcher, and you can skip to [Use it](#use-it). It does not update by itself: for a new release, run the same two commands again.
+
+If you used the app from a folder before, first turn off **Start on login**, quit the app and [take that copy out of the launcher](#files-it-writes).
+
+To remove the package, turn off **Start on login**, quit the app and run `sudo pacman -R personalcontrols`.
+
+### From a folder, on any system
 
 1. Install the system packages.
 
@@ -149,6 +168,8 @@ In this folder, run:
 ```
 python3 -m unittest discover -s tests -v
 ```
+
+On Ubuntu and Debian the tests also need the package `python3-pyqt6.qtsvg`.
 
 The tests use stand-ins for Docker and Ollama. They do not touch your containers or models.
 

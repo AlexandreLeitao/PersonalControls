@@ -1,0 +1,26 @@
+# Maintainer: Alexandre Leitão <12912643+AlexandreLeitao@users.noreply.github.com>
+pkgname=personalcontrols
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='KDE Plasma tray app for Docker, Ollama and PC load, with a one-click gaming mode'
+arch=('any')
+url='https://github.com/AlexandreLeitao/PersonalControls'
+license=('GPL-3.0-or-later')
+depends=('dbus' 'hicolor-icon-theme' 'kirigami' 'layer-shell-qt' 'libkscreen' 'python' 'python-psutil'
+         'python-pyqt6' 'qqc2-desktop-style' 'qt6-declarative')
+optdepends=('docker: show and control containers'
+            'docker-compose: stop and start whole projects'
+            'nvidia-utils: graphics card readings'
+            'ollama: run models outside a container')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('2c3ffc45675d96e032aff7923f641e0f7ce268433ba947422cc1ea15b8f7d0d3')
+
+package() {
+  cd "PersonalControls-$pkgver"
+  install -Dm644 -t "$pkgdir/usr/share/$pkgname/personalcontrols" personalcontrols/*.py
+  install -Dm644 -t "$pkgdir/usr/share/$pkgname/personalcontrols/qml" personalcontrols/qml/*.qml
+  install -Dm755 -t "$pkgdir/usr/bin" packaging/personalcontrols
+  install -Dm644 -t "$pkgdir/usr/share/applications" packaging/personalcontrols.desktop
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" packaging/personalcontrols.svg
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+}

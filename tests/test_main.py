@@ -18,6 +18,13 @@ PROGRAMS = ("docker", "systemctl", "nvidia-smi", "kscreen-doctor")
 CONTAINERS = {"ollama": ["running", "aistack", False], "open-webui": ["running", "aistack", False],
               "throwaway": ["running", "", True]}              # the last one was started with --rm
 
+# Some builds of Qt and KDE print these on a system without a screen or without the Breeze icons.
+NOT_FROM_THE_APP = (
+    "qt.core.qobject.connect: QObject::connect: No such signal "
+    "QPlatformNativeInterface::systemTrayWindowChanged(QScreen*)\n",
+    'kf.iconthemes: Icon theme "breeze-internal" not found.\n',
+)
+
 # Takes the place of each program. The project stop ends only once the app has been told to quit.
 STAND_IN = """#!%s -IS
 import json, os, sys, time
@@ -189,6 +196,11 @@ class MainTest(unittest.TestCase):
         self.addCleanup(self.end, process)
         return process
 
+    def finish(self, process, timeout):
+        """What the process printed, and its errors."""
+        output, errors = process.communicate(timeout=timeout)
+        return output, "".join(line for line in errors.splitlines(keepends=True) if line not in NOT_FROM_THE_APP)
+
     def end(self, process):
         try:
             os.killpg(process.pid, signal.SIGKILL)             # with whatever it started
@@ -197,7 +209,7 @@ class MainTest(unittest.TestCase):
 
     def test_from_the_first_reading_to_quitting_while_gaming_mode_stops_the_containers(self):
         app = self.start("-c", DRIVE_MAIN, str(self.dir), str(self.ollama.server_port))
-        output, errors = app.communicate(timeout=30)
+        output, errors = self.finish(app, 30)
         self.assertEqual((app.returncode, errors), (0, ""))
         self.assertEqual(json.loads(output), {
             "first reading": "Model loaded",
@@ -226,7 +238,7 @@ class MainTest(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         app.send_signal(signal.SIGINT)
-        self.assertEqual(app.communicate(timeout=3), ("", ""))
+        self.assertEqual(self.finish(app, 3), ("", ""))
         self.assertEqual(app.returncode, -signal.SIGINT)
 
 
