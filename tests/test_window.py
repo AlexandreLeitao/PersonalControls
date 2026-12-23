@@ -23,13 +23,12 @@ from test_app_smoke import ROOT, TWO_SCREENS
 from test_backend import Held, sync
 from test_gaming import FakeDocker, FakeOllama, gpu
 
-from personalcontrols.app import create_tray, load_window, show_tray_state
+from personalcontrols.app import load_window
 from personalcontrols.backend import Backend
 from personalcontrols.config import Config
 from personalcontrols.docker_cli import Container, Stat
 from personalcontrols.gaming import GamingMode
 from personalcontrols.host import HostInfo
-from personalcontrols.icons import tray_icon
 from personalcontrols.ollama import Model, OllamaError, OllamaState
 from personalcontrols.runner import CmdError
 
@@ -817,24 +816,6 @@ class SizeTest(WindowTestCase):
         # On Wayland, Qt then gives the window a placeholder screen without a size.
         placeholder = TWO_SCREENS["screens"][0] | {"name": "", "x": 0, "width": 0, "height": 0}
         self.assertEqual(self.heights_on({"screens": [placeholder]}), {"": 200})
-
-
-class TrayStateTest(WindowTestCase):
-    def test_the_tray_icon_follows_the_view(self):
-        images = {name: tray_icon(name).pixmap(22, 22).toImage() for name in ("green", "amber", "grey")}
-        self.install(1, 1)
-        self.load_with_backend()
-        tray = create_tray(self.window)
-        show_tray_state(tray, self.backend)
-
-        def state():
-            return next(name for name, image in images.items() if tray.icon().pixmap(22, 22).toImage() == image)
-
-        self.assertEqual(state(), "grey")
-        self.backend.changed.emit(); self.assertEqual(state(), "grey")         # the view is still {}
-        self.backend.refresh(); self.assertEqual(state(), "amber")
-        self.backend.unloadAll(); self.assertEqual(state(), "green")
-        self.docker.stop_all(); self.backend.refresh(); self.assertEqual(state(), "grey")
 
 
 if __name__ == "__main__":

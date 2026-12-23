@@ -11,13 +11,15 @@ import unittest
 from pathlib import Path
 
 from PyQt6.QtCore import QLoggingCategory, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
 from PyQt6.QtQuickControls2 import QQuickStyle
+from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication
 
-from personalcontrols.app import create_tray, load_window
+from personalcontrols.app import load_window
+from personalcontrols.autostart import ICON_SVG, WORKDIR, desktop_entry
 from personalcontrols.icons import tray_icon
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +35,7 @@ TWO_SCREENS = {
     ]
 }
 
+# argv: the screen in the settings, KDE's main screen.
 # window.screen() is only what Qt believes; the compositor goes by the layer-shell screen.
 LOAD_WINDOW_ON_SCREEN = """
 import json, sys
@@ -43,7 +46,8 @@ app = QApplication([])
 engine = QQmlApplicationEngine()
 warnings = []
 engine.warnings.connect(lambda ws: warnings.extend(w.toString() for w in ws))
-window = load_window(engine, {"corner": "bottom-right", "screenName": sys.argv[1]})
+main = [sys.argv[2]]
+window = load_window(engine, {"corner": "bottom-right", "screenName": sys.argv[1]}, lambda: main[0])
 layer_screen = QQmlProperty(window, "LayerShell.Window.screen", qmlContext(window))
 def screens():
     chosen = layer_screen.read()
@@ -56,7 +60,7 @@ print(json.dumps({"screens": screens(), "visible": window.property("visible"), "
 
 # Offscreen screens cannot be unplugged, so the window is moved away and the signal sent by hand.
 PRINT_SCREENS_AFTER_EACH_SIGNAL = LOAD_WINDOW_ON_SCREEN + """
-other = next(s for s in app.screens() if s.name() != sys.argv[2])
+other = next(s for s in app.screens() if s.name() != sys.argv[3])
 after = {}
 for name in ("screenAdded", "screenRemoved", "primaryScreenChanged"):
     window.setScreen(other)
@@ -65,6 +69,23 @@ for name in ("screenAdded", "screenRemoved", "primaryScreenChanged"):
     getattr(app, name).emit(other)
     after[name] = screens()
 print(json.dumps({"after": after, "warnings": warnings}))
+"""
+
+# The window goes away between the openings, except before the last call of open().
+PRINT_SCREENS_AT_EACH_OPENING = LOAD_WINDOW_ON_SCREEN + """
+at_load = screens()
+shown_on = []
+window.visibleChanged.connect(lambda visible: visible and shown_on.append(screens()))
+for name in ("DP-1", "DP-3", "", "DP-3"):
+    main[0] = name
+    window.open()
+    assert window.property("visible")
+    window.setProperty("visible", False)
+window.open()
+main[0] = "DP-1"
+window.open()
+print(json.dumps({"at_load": at_load, "shown_on": shown_on, "still_on": screens(),
+                  "visible": window.property("visible"), "warnings": warnings}))
 """
 
 PRINT_APPLICATION_NAMES = """
@@ -92,6 +113,20 @@ class ApplicationTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["personalcontrols", "PersonalControls"])
+
+    def test_install_needs_no_display(self):
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                [sys.executable, "-m", "personalcontrols", "--install"], cwd=ROOT,
+                env={"HOME": home, "QT_QPA_PLATFORM": "none"},  # a QApplication would end the process
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            entry = Path(home, ".local/share/applications/personalcontrols.desktop")
+            icon = Path(home, ".local/share/icons/hicolor/scalable/apps/personalcontrols.svg")
+            self.assertEqual(result.stdout.splitlines(), [str(entry), str(icon)])
+            self.assertEqual({path for path in Path(home).rglob("*") if path.is_file()}, {entry, icon})
+            self.assertEqual(entry.read_text(encoding="utf-8"), desktop_entry(sys.executable, WORKDIR))
 
 
 class WindowTest(unittest.TestCase):
@@ -146,10 +181,10 @@ class WindowTest(unittest.TestCase):
             with self.subTest(expression):
                 self.assertTrue(self.evaluate(window, expression))
 
-    def run_on_two_screens(self, script, *args):
+    def run_on_two_screens(self, script, *args, screens=TWO_SCREENS):
         with tempfile.TemporaryDirectory() as folder:
             layout = Path(folder, "screens.json")
-            layout.write_text(json.dumps(TWO_SCREENS))
+            layout.write_text(json.dumps(screens))
             env = os.environ | {"QT_QPA_PLATFORM": f"offscreen:configfile={layout}"}
             result = subprocess.run(
                 [sys.executable, "-c", script, *args],
@@ -158,26 +193,52 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def test_screen_name_selects_the_screen(self):
-        cases = {"DP-1": "DP-1", "DP-3": "DP-3", "": "DP-1", "HDMI-9": "DP-1"}
-        for name, expected in cases.items():
-            with self.subTest(name=name):
+    def test_the_screen_is_the_named_one_or_the_main_one(self):
+        for name, main, expected in (
+            ("DP-1", "", "DP-1"), ("DP-3", "", "DP-3"), ("", "", "DP-1"), ("HDMI-9", "", "DP-1"),
+            ("DP-1", "DP-3", "DP-1"), ("", "DP-3", "DP-3"), ("HDMI-9", "DP-3", "DP-3"), ("", "HDMI-9", "DP-1"),
+        ):
+            with self.subTest(name=name, main=main):
                 self.assertEqual(
-                    self.run_on_two_screens(PRINT_SCREENS, name),
+                    self.run_on_two_screens(PRINT_SCREENS, name, main),
                     {"screens": [expected, expected], "visible": False, "warnings": []},
                 )
 
+    def test_a_screen_without_a_name_is_not_the_one_in_the_settings(self):
+        # On Wayland, Qt has a placeholder like that while every monitor is gone.
+        placeholder, monitor = TWO_SCREENS["screens"]
+        self.assertEqual(
+            self.run_on_two_screens(PRINT_SCREENS, "", "DP-3", screens={"screens": [placeholder | {"name": ""}, monitor]}),
+            {"screens": ["DP-3", "DP-3"], "visible": False, "warnings": []},
+        )
+
     def test_screen_is_chosen_again_when_the_screens_change(self):
         # A sleeping monitor can disappear and come back as a new screen.
-        for name, expected in {"": "DP-1", "DP-3": "DP-3"}.items():
-            with self.subTest(name=name):
-                result = self.run_on_two_screens(PRINT_SCREENS_AFTER_EACH_SIGNAL, name, expected)
+        for name, main, expected in (("", "", "DP-1"), ("DP-3", "", "DP-3"), ("", "DP-3", "DP-3")):
+            with self.subTest(name=name, main=main):
+                result = self.run_on_two_screens(PRINT_SCREENS_AFTER_EACH_SIGNAL, name, main, expected)
                 self.assertEqual(result["after"], {
                     "screenAdded": [expected, expected],
                     "screenRemoved": [expected, expected],
                     "primaryScreenChanged": [expected, expected],
                 })
                 self.assertEqual(result["warnings"], [])
+
+    def test_a_changed_main_screen_is_used_at_the_next_opening(self):
+        result = self.run_on_two_screens(PRINT_SCREENS_AT_EACH_OPENING, "", "DP-3")
+        self.assertEqual(result, {
+            "at_load": ["DP-3", "DP-3"],
+            "shown_on": [["DP-1", "DP-1"], ["DP-3", "DP-3"], ["DP-1", "DP-1"], ["DP-3", "DP-3"], ["DP-3", "DP-3"]],
+            "still_on": ["DP-3", "DP-3"],                      # an open window stays where it is
+            "visible": True,
+            "warnings": [],
+        })
+
+    def test_a_window_that_is_open_stays_open(self):
+        window = self.load()
+        window.open(); self.assertTrue(window.property("visible"))
+        window.open(); self.assertTrue(window.property("visible"))
+        window.setProperty("visible", False)
 
     def test_escape_hides_the_window(self):
         window = self.load()
@@ -187,30 +248,6 @@ class WindowTest(unittest.TestCase):
         self.assertTrue(window.property("visible"))
         QTest.keyClick(window, Qt.Key.Key_Escape)
         self.assertFalse(window.property("visible"))
-
-
-class TrayTest(unittest.TestCase):
-    def setUp(self):
-        self.engine = QQmlApplicationEngine()
-        self.window = load_window(self.engine, {"corner": "bottom-right", "screenName": ""})
-        self.tray = create_tray(self.window)
-
-    def test_click_toggles_the_window(self):
-        self.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-        self.assertTrue(self.window.property("visible"))
-        self.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
-        self.assertFalse(self.window.property("visible"))
-
-    def test_other_activations_leave_the_window_alone(self):
-        for reason in (QSystemTrayIcon.ActivationReason.Context,
-                       QSystemTrayIcon.ActivationReason.MiddleClick,
-                       QSystemTrayIcon.ActivationReason.DoubleClick):
-            with self.subTest(reason=reason):
-                self.tray.activated.emit(reason)
-                self.assertFalse(self.window.property("visible"))
-
-    def test_menu_has_only_quit(self):
-        self.assertEqual([a.text() for a in self.tray.contextMenu().actions()], ["Quit"])
 
 
 class IconTest(unittest.TestCase):
@@ -238,6 +275,15 @@ class IconTest(unittest.TestCase):
             with self.subTest(top=top):
                 self.assertEqual(image.pixelColor(22, top * 2), QColor("#9aa0a5"))
                 self.assertEqual(image.pixelColor(22, top * 2 + 4).alpha(), 0)
+
+    def test_the_launcher_icon_is_the_green_tray_icon(self):
+        drawn = QImage(44, 44, QImage.Format.Format_ARGB32_Premultiplied)
+        drawn.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(drawn)
+        QSvgRenderer(ICON_SVG.encode()).render(painter)
+        painter.end()
+        expected = tray_icon("green").pixmap(44, 44).toImage().convertToFormat(drawn.format())
+        self.assertEqual(drawn, expected)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ Window {
     property string corner
     property string screenName
 
+    signal opening  // the last moment to choose the screen
+
     // Every part of the view can be missing: it is {} before the first reading, and has no host in a light one.
     readonly property QtObject source: typeof backend === "undefined" ? null : backend
     readonly property var view: source ? source.view : ({})
@@ -26,6 +28,14 @@ Window {
     // and a layer-shell window without a height would end the app.
     readonly property int heightLimit: Math.max(200, Screen.height - 80)
     readonly property real contentHeight: content.implicitHeight + 2 * border
+
+    // Every way to open the window comes through here.
+    function open() {
+        if (visible)
+            return;
+        opening();
+        visible = true;
+    }
 
     function isBusy(key) {
         return busy.indexOf(key) !== -1;

@@ -1,21 +1,26 @@
+import os
+import sys
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QThreadPool, QUrl
-from PyQt6.QtGui import QDesktopServices, QGuiApplication
+from PyQt6.QtGui import QDesktopServices, QGuiApplication, QScreen
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlProperty, qmlContext
 from PyQt6.QtQuickControls2 import QQuickStyle
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication
 
+from personalcontrols.autostart import ICON_PATH, MENU_PATH, WORKDIR, install_menu_entry
 from personalcontrols.backend import Backend, thread_pool_submit
 from personalcontrols.config import CONFIG_PATH, STATE_PATH, load_config
 from personalcontrols.docker_cli import DockerCli
 from personalcontrols.gaming import GamingMode
 from personalcontrols.gpu import read_gpu
 from personalcontrols.host import read_host
-from personalcontrols.icons import tray_icon
 from personalcontrols.ollama import OllamaClient
 from personalcontrols.runner import run
+from personalcontrols.screens import main_screen
+from personalcontrols.tray import Tray, acquire_single_instance
 
 MAIN_QML = Path(__file__).parent / "qml" / "Main.qml"
 ROOT_PROPERTIES = ("corner", "screenName")
@@ -24,26 +29,35 @@ ROOT_PROPERTIES = ("corner", "screenName")
 class ScreenPlacement(QObject):
     """Keeps the window on the screen called screenName, or else on the main screen."""
 
-    def __init__(self, window: QObject) -> None:
+    def __init__(self, window: QObject, main_screen: Callable[[], str]) -> None:
         super().__init__(window)  # as a child, so that it stops with the window
+        self._main_screen = main_screen
         app = QGuiApplication.instance()
-        # A sleeping monitor can disappear and come back as a new QScreen.
-        for changed in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
-            changed.connect(self.apply)
+        # A sleeping monitor can disappear and come back as a new QScreen. A new choice of the main screen
+        # gives no signal, so it is looked up again at every opening.
+        for moment in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged, window.opening):
+            moment.connect(self.apply)
         self.apply()
 
     def apply(self) -> None:
         window = self.parent()
-        name = window.property("screenName")
-        named = (screen for screen in QGuiApplication.screens() if screen.name() == name)
-        screen = next(named, QGuiApplication.primaryScreen())
+        screen = self._choose()
         window.setScreen(screen)
         # Without this the compositor picks the screen. QML cannot set it: the entries of
         # Qt.application.screens are not QScreens.
         QQmlProperty(window, "LayerShell.Window.screen", qmlContext(window)).write(screen)
 
+    def _choose(self) -> QScreen:
+        # While every monitor is gone Qt has a screen without a name.
+        screens = {screen.name(): screen for screen in QGuiApplication.screens() if screen.name()}
+        # On Wayland Qt's primary screen is only the first one it was told about, not the user's choice.
+        return (screens.get(self.parent().property("screenName")) or screens.get(self._main_screen())
+                or QGuiApplication.primaryScreen())
 
-def load_window(engine: QQmlApplicationEngine, context: dict[str, object]) -> QObject:
+
+def load_window(engine: QQmlApplicationEngine, context: dict[str, object],
+                main_screen: Callable[[], str] = lambda: "") -> QObject:
+    """main_screen gives the name of the user's main screen, or "" when it is not known."""
     for name, value in context.items():
         engine.rootContext().setContextProperty(name, value)
     # Inside Main.qml the root's own properties hide context properties of the same name.
@@ -52,30 +66,8 @@ def load_window(engine: QQmlApplicationEngine, context: dict[str, object]) -> QO
     if not engine.rootObjects():
         raise RuntimeError(f"cannot load {MAIN_QML}")
     window = engine.rootObjects()[0]
-    ScreenPlacement(window)
+    ScreenPlacement(window, main_screen)
     return window
-
-
-def create_tray(window: QObject) -> QSystemTrayIcon:
-    def toggle(reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            window.setProperty("visible", not window.property("visible"))
-
-    tray = QSystemTrayIcon(tray_icon("green"))
-    tray.activated.connect(toggle)
-    menu = QMenu()
-    menu.addAction("Quit", QApplication.quit)
-    tray.setContextMenu(menu)
-    tray.menu = menu  # setContextMenu does not take ownership
-    return tray
-
-
-def show_tray_state(tray: QSystemTrayIcon, backend: Backend) -> None:
-    def update() -> None:
-        tray.setIcon(tray_icon(backend.view.get("trayState", "grey")))  # the view is {} before the first reading
-
-    backend.changed.connect(update)
-    update()
 
 
 def create_application(argv: list[str]) -> QApplication:
@@ -90,7 +82,14 @@ def create_application(argv: list[str]) -> QApplication:
 
 
 def main(argv: list[str]) -> int:
+    if "--install" in argv[1:]:
+        install_menu_entry(sys.executable, WORKDIR)
+        print(MENU_PATH, ICON_PATH, sep="\n")
+        return 0
     app = create_application(argv)
+    server = acquire_single_instance(f"personalcontrols-{os.getuid()}", lambda: window.open())
+    if server is None:
+        return 0
     QQuickStyle.setStyle("org.kde.desktop")
     config = load_config(CONFIG_PATH)
     docker = DockerCli(run)
@@ -100,13 +99,14 @@ def main(argv: list[str]) -> int:
     backend = Backend(docker, ollama, GamingMode(STATE_PATH, docker, ollama, read_card), read_host, read_card, config,
                       submit, lambda url: QDesktopServices.openUrl(QUrl(url)))
     engine = QQmlApplicationEngine()
-    window = load_window(engine, {"backend": backend, "corner": config.corner, "screenName": config.screen})
-    tray = create_tray(window)
-    show_tray_state(tray, backend)
-    tray.show()
+    window = load_window(engine, {"backend": backend, "corner": config.corner, "screenName": config.screen},
+                         partial(main_screen, run))
+    tray = Tray(backend, window)
+    tray.icon.show()
     backend.refresh()
     exit_code = app.exec()
-    tray.hide()
+    server.close()  # first: a job can take minutes, and a copy started meanwhile must not ask this one to show
+    tray.icon.hide()
     window.setProperty("visible", False)
     app.processEvents()  # hides them now, not once the jobs are done
     # A job that ends after the objects it reports to are gone would abort the process.
