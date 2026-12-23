@@ -121,11 +121,21 @@ class GamingMode:
         return failures
 
     def _write(self, saved: Saved) -> None:
-        """Replaces the file in one step, so neither a reader nor a failed write leaves half a list."""
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        """Replaces the file in one step, so neither a reader nor a failed write leaves half a list.
+        Returns once the list is on disk, so a power cut after the containers stopped does not lose it."""
+        folder = self._state_path.parent
+        folder.mkdir(parents=True, exist_ok=True)
         temporary = self._state_path.with_name(self._state_path.name + ".tmp")
-        temporary.write_text(json.dumps(asdict(saved)), encoding="utf-8")
+        with temporary.open("w", encoding="utf-8") as file:
+            file.write(json.dumps(asdict(saved)))
+            file.flush()
+            os.fsync(file.fileno())
         os.replace(temporary, self._state_path)
+        descriptor = os.open(folder, os.O_RDONLY)  # the new name is on disk only once its folder is
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
     def _clear(self) -> None:
         self._state_path.unlink(missing_ok=True)

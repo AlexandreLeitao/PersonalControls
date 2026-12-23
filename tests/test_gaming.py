@@ -184,6 +184,22 @@ class EnterTest(GamingTestCase):
             self.gaming_mode(self.dir / "file" / "state.json").enter()
         self.assertEqual(self.log, [])
 
+    def test_the_list_is_on_disk_before_anything_stops(self):
+        real_fsync = os.fsync
+
+        def logged_fsync(descriptor):
+            real_fsync(descriptor)
+            target = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+            if target.samefile(self.dir):
+                self.log.append("folder synced")
+            else:
+                self.log.append(f"synced {' '.join(json.loads(target.read_text())['containers'])}")
+
+        with patch("personalcontrols.gaming.os.fsync", logged_fsync):
+            self.gaming.enter()
+        self.assertEqual(self.log[:5], ["synced ollama open-webui scratch", "state-written", "folder synced",
+                                        "unload_all", "project stop aistack"])
+
     def test_nothing_stops_when_docker_cannot_be_read(self):
         for reading in ("containers", "stats"):
             with self.subTest(reading):
