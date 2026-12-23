@@ -1,0 +1,131 @@
+import json
+import os
+import time
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from dataclasses import asdict, dataclass, replace
+from functools import partial
+from pathlib import Path
+
+from personalcontrols.docker_cli import Container, DockerCli
+from personalcontrols.gpu import GpuInfo
+from personalcontrols.ollama import OllamaClient, OllamaError
+from personalcontrols.runner import CmdError
+
+
+@dataclass(frozen=True)
+class Saved:
+    containers: tuple[str, ...]
+    freed_vram_mib: int | None  # None until the containers stopped, or without a GPU reading
+    freed_ram_bytes: int
+
+
+class NothingRunning(Exception):
+    """There is no running container, so there is nothing to stop."""
+
+
+class GamingMode:
+    """Gaming mode is on while the state file exists. That file is the only record of what to start again."""
+
+    def __init__(self, state_path: Path, docker: DockerCli, ollama: OllamaClient,
+                 read_gpu: Callable[[], GpuInfo | None],
+                 settle: Callable[[], None] = lambda: time.sleep(1.0)) -> None:
+        self._state_path = state_path
+        self._docker = docker
+        self._ollama = ollama
+        self._read_gpu = read_gpu
+        self._settle = settle
+
+    def saved(self) -> Saved | None:
+        """Never raises: a broken state file counts as absent."""
+        try:
+            values = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):  # ValueError covers bad JSON and bad UTF-8
+            return None
+        if not isinstance(values, dict):
+            return None
+        names, vram, ram = (values.get(key) for key in ("containers", "freed_vram_mib", "freed_ram_bytes"))
+        if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+            return None
+        if type(ram) is not int or (vram is not None and type(vram) is not int):
+            return None
+        return Saved(tuple(names), vram, ram)
+
+    def enter(self) -> Saved:
+        """Raises CmdError when a container did not stop; the others are stopped and the list is kept."""
+        if not self._docker.engine_active():
+            raise NothingRunning
+        running = [container for container in self._docker.containers() if container.running]
+        if not running:
+            raise NothingRunning
+        before = self._read_gpu()
+        stats = self._docker.stats()
+        names = {container.name for container in running}
+        freed_ram = sum(stat.mem_bytes for name, stat in stats.items() if name in names)
+
+        # An earlier list is there when a stop failed and the user tries again; its names must not get lost.
+        earlier = self.saved()
+        if earlier is not None:
+            names.update(earlier.containers)
+        saved = Saved(tuple(sorted(names)), None, freed_ram)
+        self._write(saved)
+
+        with suppress(OllamaError):
+            self._ollama.unload_all()
+        failures = self._stop(running)
+        self._settle()
+        after = self._read_gpu()
+        if before is not None and after is not None:
+            saved = replace(saved, freed_vram_mib=max(0, before.vram_used_mib - after.vram_used_mib))
+        self._write(saved)
+        if failures:
+            raise CmdError("; ".join(failures))
+        return saved
+
+    def leave(self) -> list[str]:
+        """Starts the saved containers and returns the names of those that no longer exist."""
+        saved = self.saved()
+        if saved is None:
+            return []
+        if not self._docker.engine_active():
+            self._docker.wake()
+        existing = {container.name for container in self._docker.containers()}
+        to_start = [name for name in saved.containers if name in existing]
+        if to_start:
+            self._docker.start_many(to_start)
+        self._clear()
+        return [name for name in saved.containers if name not in existing]
+
+    def reconcile(self, containers: Sequence[Container]) -> bool:
+        """Ends gaming mode, and returns True, when no saved container is left to start."""
+        saved = self.saved()
+        if saved is None:
+            return False
+        if any(container.name in saved.containers and not container.running for container in containers):
+            return False
+        self._clear()
+        return True
+
+    def _stop(self, running: list[Container]) -> list[str]:
+        """Tries every stop and returns the messages of the ones that failed."""
+        projects = sorted({container.project for container in running if container.project})
+        singles = [container.name for container in running if not container.project]
+        stops = [partial(self._docker.project_action, project, "stop") for project in projects]
+        stops += [partial(self._docker.container_action, name, "stop") for name in singles]
+        failures = []
+        for stop in stops:
+            try:
+                stop()
+            except CmdError as error:
+                failures.append(str(error))
+        return failures
+
+    def _write(self, saved: Saved) -> None:
+        """Replaces the file in one step, so neither a reader nor a failed write leaves half a list."""
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._state_path.with_name(self._state_path.name + ".tmp")
+        temporary.write_text(json.dumps(asdict(saved)), encoding="utf-8")
+        os.replace(temporary, self._state_path)
+
+    def _clear(self) -> None:
+        self._state_path.unlink(missing_ok=True)
