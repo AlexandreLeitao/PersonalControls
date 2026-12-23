@@ -88,8 +88,8 @@ class BuildViewTest(ViewTestCase):
         self.assertEqual(v["host"]["vramText"], "7.4 / 8.0 GB")
         self.assertTrue(v["host"]["vramHot"])
         self.assertEqual(v["projects"][0]["containers"][1],
-                         {"name": "open-webui", "running": True, "cpuText": "0.3%", "memText": "647 MB",
-                          "busyKey": "container:open-webui"})
+                         {"name": "open-webui", "running": True, "canStop": True, "cpuText": "0.3%",
+                          "memText": "647 MB", "busyKey": "container:open-webui"})
         self.assertEqual(v["ollama"]["models"][0]["detail"], "Loaded · 6.5 GB in video memory · unloads in 4 min")
         self.assertEqual(v["ollama"]["header"], "Ollama · 0.40.25")
         self.assertEqual(v["ollama"]["moreText"], "")
@@ -102,18 +102,18 @@ class BuildViewTest(ViewTestCase):
                      "ramText": "13.1 / 31 GB", "gpuAvailable": True, "gpu": 0.38, "gpuText": "38% · 62°C",
                      "vram": 7578 / 8192, "vramText": "7.4 / 8.0 GB", "vramHot": True},
             "dockerActive": True,
-            "projects": [{"name": "aistack", "label": "aistack", "anyRunning": True, "busyKey": "project:aistack",
+            "projects": [{"name": "aistack", "label": "aistack", "canStop": True, "busyKey": "project:aistack",
                           "controllable": True,
-                          "containers": [{"name": "ollama", "running": True, "cpuText": "4.2%", "memText": "2.5 GB",
-                                          "busyKey": "container:ollama"},
-                                         {"name": "open-webui", "running": True, "cpuText": "0.3%",
+                          "containers": [{"name": "ollama", "running": True, "canStop": True, "cpuText": "4.2%",
+                                          "memText": "2.5 GB", "busyKey": "container:ollama"},
+                                         {"name": "open-webui", "running": True, "canStop": True, "cpuText": "0.3%",
                                           "memText": "647 MB", "busyKey": "container:open-webui"}]}],
             "ollama": {"reachable": True, "header": "Ollama · 0.40.25", "anyLoaded": True,
                        "models": [{"name": "gemma4:e4b", "loaded": True, "warn": False,
                                    "busyKey": "model:gemma4:e4b",
                                    "detail": "Loaded · 6.5 GB in video memory · unloads in 4 min"}],
                        "moreText": ""},
-            "gaming": {"active": False, "canEnter": True, "banner": "", "restoreNote": ""},
+            "gaming": {"active": False, "canEnter": True, "canLeave": False, "banner": "", "restoreNote": ""},
             "busy": [],
             "errors": {"docker": "", "ollama": "", "gaming": ""},
         })
@@ -214,11 +214,26 @@ class DockerViewTest(ViewTestCase):
     def test_stopped_container(self):
         s = replace(self.working_snapshot(), containers=(STACK[0], replace(STACK[1], running=False)))
         project = build_view(s, None, [], {})["projects"][0]
-        self.assertTrue(project["anyRunning"])
+        self.assertTrue(project["canStop"])
         self.assertEqual(project["containers"][1],
-                         {"name": "open-webui", "running": False, "cpuText": "", "memText": "stopped",
+                         {"name": "open-webui", "running": False, "canStop": False, "cpuText": "", "memText": "stopped",
                           "busyKey": "container:open-webui"})
-        self.assertFalse(build_view(self.stopped_snapshot(), None, [], {})["projects"][0]["anyRunning"])
+        self.assertFalse(build_view(self.stopped_snapshot(), None, [], {})["projects"][0]["canStop"])
+
+    def test_a_container_that_does_not_run_says_what_it_does_instead(self):
+        for state, text, can_stop in (("restarting", "restarting", True), ("paused", "paused", False),
+                                      ("exited", "stopped", False), ("created", "stopped", False),
+                                      ("dead", "stopped", False), ("", "stopped", False)):
+            with self.subTest(state):
+                containers = (replace(STACK[0], running=False, state="exited"),
+                              replace(STACK[1], running=False, state=state))
+                v = build_view(replace(self.stopped_snapshot(), containers=containers), None, [], {})
+                [project] = v["projects"]
+                container = project["containers"][1]
+                self.assertEqual((container["memText"], container["running"]), (text, False))
+                self.assertEqual((container["canStop"], project["canStop"]), (can_stop, can_stop))
+                self.assertEqual((v["trayState"], v["pill"], v["gaming"]["canEnter"]), ("grey", "All stopped", False))
+                self.assertEqual(menu_items(v, False)[3]["label"], "Stop aistack" if can_stop else "Start aistack")
 
     def test_running_container_without_a_reading(self):
         container = build_view(replace(self.working_snapshot(), stats={}), None, [], {})["projects"][0]["containers"][0]
@@ -271,7 +286,7 @@ class GamingViewTest(ViewTestCase):
     def test_gaming_view(self):
         v = build_view(self.stopped_snapshot(), Saved(("ollama", "open-webui"), 6656, 3328599654), [], {})
         self.assertEqual(v["pill"], "Gaming mode")
-        self.assertEqual(v["gaming"], {"active": True, "canEnter": False,
+        self.assertEqual(v["gaming"], {"active": True, "canEnter": False, "canLeave": True,
             "banner": "Freed 6.5 GB of video memory and 3.1 GB of RAM.",
             "restoreNote": "Starts again what was running before: ollama, open-webui."})
         v = build_view(self.stopped_snapshot(), Saved(("ollama",), None, 3328599654), [], {})
@@ -355,9 +370,10 @@ class MenuTest(ViewTestCase):
             with self.subTest(busy=busy):
                 self.assertIs(self.enabled(self.working_snapshot(), busy=busy)["gaming:enter"], expected)
 
-    def test_only_gaming_blocks_back_to_work(self):
+    def test_back_to_work_waits_for_gaming_containers_and_projects(self):
         saved = Saved(("ollama",), None, 0)
-        for busy, expected in ((["container:ollama", "docker", "ollama"], True), (["gaming"], False)):
+        for busy, expected in ((["docker", "ollama", "model:gemma4:e4b"], True), (["gaming"], False),
+                               (["docker", "container:ollama"], False), (["project:aistack"], False)):
             with self.subTest(busy=busy):
                 self.assertIs(self.enabled(self.stopped_snapshot(), saved, busy)["gaming:leave"], expected)
 

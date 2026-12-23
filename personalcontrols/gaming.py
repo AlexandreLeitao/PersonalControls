@@ -4,10 +4,9 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
-from functools import partial
 from pathlib import Path
 
-from personalcontrols.docker_cli import Container, DockerCli
+from personalcontrols.docker_cli import Container, DockerCli, not_stopped
 from personalcontrols.gpu import GpuInfo
 from personalcontrols.ollama import OllamaClient, OllamaError
 from personalcontrols.runner import CmdError
@@ -56,15 +55,20 @@ class GamingMode:
         return Saved(tuple(names), vram, ram)
 
     def enter(self) -> Saved:
-        """Raises CmdError when a container did not stop; the others are stopped and the list is kept."""
+        """Raises CmdError when a container did not stop; the others are stopped and the list is kept.
+        A container that docker would delete is not stopped and not in the list."""
         if not self._docker.engine_active():
             raise NothingRunning
         running = [container for container in self._docker.containers() if container.running]
         if not running:
             raise NothingRunning
+        left_running = self._docker.deleted_by_stop([container.name for container in running])
+        to_stop = [container for container in running if container.name not in left_running]
+        if not to_stop:
+            raise CmdError(not_stopped(left_running))
         before = self._read_gpu()
         stats = self._docker.stats()
-        names = {container.name for container in running}
+        names = {container.name for container in to_stop}
         freed_ram = sum(stat.mem_bytes for name, stat in stats.items() if name in names)
 
         # An earlier list is there when a stop failed and the user tries again; its names must not get lost.
@@ -76,7 +80,9 @@ class GamingMode:
 
         with suppress(OllamaError):
             self._ollama.unload_all()
-        failures = self._stop(running)
+        failures = self._stop(to_stop)
+        if left_running:
+            failures.append(not_stopped(left_running))
         self._settle()
         after = self._read_gpu()
         if before is not None and after is not None:
@@ -110,18 +116,28 @@ class GamingMode:
         self._clear()
         return True
 
-    def _stop(self, running: list[Container]) -> list[str]:
+    def _stop(self, to_stop: list[Container]) -> list[str]:
         """Tries every stop and returns the messages of the ones that failed."""
-        projects = sorted({container.project for container in running if container.project})
-        singles = [container.name for container in running if not container.project]
-        stops = [partial(self._docker.project_action, project, "stop") for project in projects]
-        stops += [partial(self._docker.container_action, name, "stop") for name in singles]
         failures = []
-        for stop in stops:
+        failed_projects = []
+        for project in sorted({container.project for container in to_stop if container.project}):
             try:
-                stop()
+                self._docker.project_action(project, "stop")
             except CmdError as error:
                 failures.append(str(error))
+                failed_projects.append(project)
+        try:
+            # Compose leaves the containers of "docker compose run" running.
+            running = [container.name for container in self._docker.containers() if container.running]
+        except CmdError as error:
+            failures.append(str(error))
+            running = [container.name for container in to_stop if not container.project]
+        for container in to_stop:
+            if container.name in running and container.project not in failed_projects:
+                try:
+                    self._docker.container_action(container.name, "stop")
+                except CmdError as error:
+                    failures.append(str(error))
         return failures
 
     def _write(self, saved: Saved) -> None:

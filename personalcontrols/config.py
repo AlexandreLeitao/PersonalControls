@@ -33,10 +33,19 @@ def load_config(path: Path) -> Config:
         value = values.get(key)
         return value if isinstance(value, str) else getattr(defaults, key)
 
+    def address(key: str) -> str:
+        value, default = text(key), getattr(defaults, key)
+        stripped = value.rstrip("/")
+        if stripped.startswith(("http://", "https://")):  # a bare "http://" has lost its slashes here
+            return stripped
+        print(f"personalcontrols: ignoring {key} in {path}: {value!r} is not an address like {default}",
+              file=sys.stderr)
+        return default
+
     corner = text("corner")
     return Config(
-        ollama_url=text("ollama_url").rstrip("/"),
-        webui_url=text("webui_url").rstrip("/"),
+        ollama_url=address("ollama_url"),
+        webui_url=address("webui_url"),
         corner=corner if corner in CORNERS else defaults.corner,
         screen=text("screen"),
     )

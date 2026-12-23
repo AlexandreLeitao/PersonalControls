@@ -10,6 +10,7 @@ RowLayout {
     property bool busy
     property bool canAct
     readonly property bool running: container.running === true
+    readonly property bool canStop: container.canStop === true
 
     signal actionRequested(string name, string action)
 
@@ -57,6 +58,8 @@ RowLayout {
         elide: Text.ElideMiddle
         color: row.running ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
         font.pixelSize: 13
+
+        FullText {}
     }
     Amount {
         visible: row.running
@@ -68,7 +71,7 @@ RowLayout {
     }
 
     IconButton {
-        visible: row.running
+        visible: row.canStop
         subject: row.container
         enabled: row.canAct
         text: "■"
@@ -76,7 +79,7 @@ RowLayout {
         onClickedFor: container => row.actionRequested(container.name, "stop")
     }
     IconButton {
-        visible: row.running
+        visible: row.canStop
         subject: row.container
         enabled: row.canAct
         text: "↻"
@@ -84,7 +87,7 @@ RowLayout {
         onClickedFor: container => row.actionRequested(container.name, "restart")
     }
     IconButton {
-        visible: !row.running
+        visible: !row.canStop
         subject: row.container
         enabled: row.canAct
         text: "▶"

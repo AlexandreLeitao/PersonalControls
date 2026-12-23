@@ -81,6 +81,19 @@ class LoadConfigTest(unittest.TestCase):
                     self.assertEqual(load_config(self.path), expected)
         self.assertEqual(self.stderr.getvalue(), "")
 
+    def test_an_address_without_http_gives_the_default_for_its_key_and_one_line_on_stderr(self):
+        for key, other, default in (("ollama_url", "webui_url", "http://127.0.0.1:11434"),
+                                    ("webui_url", "ollama_url", "http://127.0.0.1:3000")):
+            for bad in ("127.0.0.1:11434", "localhost:3000", "", "/", "http://", "https:///", "http:/127.0.0.1",
+                        "ftp://127.0.0.1", "file:///etc/passwd", " http://127.0.0.1"):
+                with self.subTest(key=key, value=bad):
+                    self.stderr.seek(0); self.stderr.truncate()
+                    self.write(f'{key} = "{bad}"\n{other} = "https://b:2"\ncorner = "top-left"\n')
+                    self.assertEqual(load_config(self.path),
+                                     Config(**{key: default, other: "https://b:2", "corner": "top-left"}))
+                    self.assertEqual(self.stderr.getvalue(), f"personalcontrols: ignoring {key} in {self.path}: "
+                                                             f"{bad!r} is not an address like {default}\n")
+
     def test_every_corner_is_accepted(self):
         for corner in CORNERS:
             self.write(f'corner = "{corner}"\n')

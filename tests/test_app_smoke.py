@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PyQt6.QtCore import QLoggingCategory, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
@@ -18,7 +19,7 @@ from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from personalcontrols.app import load_window
+from personalcontrols.app import instance_name, load_window
 from personalcontrols.autostart import ICON_SVG, WORKDIR, desktop_entry
 from personalcontrols.icons import tray_icon
 
@@ -115,18 +116,33 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), ["personalcontrols", "PersonalControls"])
 
     def test_install_needs_no_display(self):
-        with tempfile.TemporaryDirectory() as home:
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as programs:
+            dbus_send = Path(programs, "dbus-send")            # a stand-in, and the only program there is
+            dbus_send.write_text(f'#!/bin/sh\necho "$@" >> {programs}/sent\nexit 1\n')
+            dbus_send.chmod(0o755)
             result = subprocess.run(
                 [sys.executable, "-m", "personalcontrols", "--install"], cwd=ROOT,
-                env={"HOME": home, "QT_QPA_PLATFORM": "none"},  # a QApplication would end the process
+                env={"HOME": home, "PATH": programs, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent",
+                     "QT_QPA_PLATFORM": "none"},               # a QApplication would end the process
                 capture_output=True, text=True, timeout=30,
             )
             self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(Path(programs, "sent").read_text(),
+                             "--session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0\n")
             entry = Path(home, ".local/share/applications/personalcontrols.desktop")
             icon = Path(home, ".local/share/icons/hicolor/scalable/apps/personalcontrols.svg")
             self.assertEqual(result.stdout.splitlines(), [str(entry), str(icon)])
             self.assertEqual({path for path in Path(home).rglob("*") if path.is_file()}, {entry, icon})
             self.assertEqual(entry.read_text(encoding="utf-8"), desktop_entry(sys.executable, WORKDIR))
+
+    def test_every_start_by_a_user_has_the_same_name(self):
+        name = f"personalcontrols-{os.getuid()}"
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"XDG_RUNTIME_DIR": folder}):
+            for temporary in ("/tmp", "/var/tmp"):
+                with patch.dict(os.environ, {"TMPDIR": temporary}):
+                    self.assertEqual(instance_name(), f"{folder}/{name}")
+        with patch("personalcontrols.app.QStandardPaths.writableLocation", return_value=""):   # there is none
+            self.assertEqual(instance_name(), name)
 
 
 class WindowTest(unittest.TestCase):

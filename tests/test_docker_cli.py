@@ -1,10 +1,11 @@
 import unittest
 
-from personalcontrols.docker_cli import Container, DockerCli, Stat, parse_size
+from personalcontrols.docker_cli import Container, DockerCli, Stat, not_stopped, parse_size
 from personalcontrols.runner import CmdError, CmdResult
 
 PS = "ollama\trunning\taistack\nopen-webui\texited\taistack\nscratch\trunning\t\n"
 STATS = "ollama\t4.20%\t2.473GiB / 31.26GiB\nscratch\t--\t0B / 0B\n"
+INSPECT = ["docker", "inspect", "--format", "{{.Name}}\t{{.HostConfig.AutoRemove}}"]     # with a real tab
 PORT_TAKEN = (
     "Error response from daemon: failed to set up container networking: driver failed programming external "
     "connectivity on endpoint open-webui (8a1f): Bind for 127.0.0.1:3000 failed: port is already allocated"
@@ -43,9 +44,9 @@ class ReadingTest(unittest.TestCase):
     def test_containers(self):
         fake = FakeRun(CmdResult(0, PS, ""))
         self.assertEqual(DockerCli(fake).containers(), [
-            Container("ollama", True, "aistack"),
-            Container("open-webui", False, "aistack"),
-            Container("scratch", True, ""),
+            Container("ollama", True, "aistack", "running"),
+            Container("open-webui", False, "aistack", "exited"),
+            Container("scratch", True, "", "running"),
         ])
         self.assertEqual(fake.calls[0][0][:3], ["docker", "ps", "-a"])
 
@@ -58,14 +59,15 @@ class ReadingTest(unittest.TestCase):
         for state in ("created", "restarting", "paused", "removing", "exited", "dead"):
             with self.subTest(state):
                 fake = FakeRun(CmdResult(0, f"x\t{state}\t\n", ""))
-                self.assertEqual(DockerCli(fake).containers(), [Container("x", False, "")])
+                self.assertEqual(DockerCli(fake).containers(), [Container("x", False, "", state)])
 
     def test_no_containers(self):
         self.assertEqual(DockerCli(FakeRun(CmdResult(0, "", ""))).containers(), [])
 
     def test_lines_without_every_column_are_skipped(self):
         ps = "\nodd line\nscratch\trunning\t\n"
-        self.assertEqual(DockerCli(FakeRun(CmdResult(0, ps, ""))).containers(), [Container("scratch", True, "")])
+        self.assertEqual(DockerCli(FakeRun(CmdResult(0, ps, ""))).containers(),
+                         [Container("scratch", True, "", "running")])
         stats = "\nodd line\nscratch\t1.00%\t1GiB / 2GiB\n"
         self.assertEqual(DockerCli(FakeRun(CmdResult(0, stats, ""))).stats(), {"scratch": Stat(1.0, 1073741824)})
 
@@ -107,12 +109,13 @@ class ActionTest(unittest.TestCase):
         ])
 
     def test_start_stop_and_restart_are_accepted(self):
-        for action in ("start", "stop", "restart"):
+        for action, first in (("start", []), ("stop", [[*INSPECT, "ollama"]]), ("restart", [])):
             with self.subTest(action):
-                fake = FakeRun(*[CmdResult(0, "", "")] * 2)
+                fake = FakeRun(*[CmdResult(0, "/ollama\tfalse\n", "")] * 3)
                 DockerCli(fake).container_action("ollama", action)
                 DockerCli(fake).project_action("aistack", action)
                 self.assertEqual([c for c, _ in fake.calls], [
+                    *first,
                     ["docker", action, "ollama"],
                     ["docker", "compose", "-p", "aistack", action],
                 ])
@@ -128,6 +131,37 @@ class ActionTest(unittest.TestCase):
     def test_failed_action_raises_cmd_error(self):
         with self.assertRaises(CmdError):
             DockerCli(FakeRun(CmdResult(1, "", "Error response from daemon: boom\n"))).container_action("x", "stop")
+
+    def test_a_stop_first_asks_whether_docker_would_delete_the_container(self):
+        fake = FakeRun(CmdResult(0, "/ollama\tfalse\n", ""), CmdResult(0, "ollama\n", ""))
+        DockerCli(fake).container_action("ollama", "stop")
+        self.assertEqual(fake.calls, [([*INSPECT, "ollama"], 10), (["docker", "stop", "ollama"], 120)])
+
+    def test_a_container_that_docker_would_delete_is_not_stopped(self):
+        fake = FakeRun(CmdResult(0, "/db\ttrue\n", ""))
+        with self.assertRaises(CmdError) as cm:
+            DockerCli(fake).container_action("db", "stop")
+        self.assertEqual(str(cm.exception),
+                         "Not stopped: Docker would delete db, because it was started with --rm")
+        self.assertEqual(fake.calls, [([*INSPECT, "db"], 10)])
+
+    def test_nothing_stops_without_a_clear_answer(self):
+        for answer in (CmdResult(1, "", "Error response from daemon: boom\n"),
+                       CmdResult(124, "", "docker timed out after 10 s"),
+                       CmdResult(0, "", ""), CmdResult(0, "/db\t<no value>\n", ""), CmdResult(0, "/db2\tfalse\n", "")):
+            with self.subTest(answer):
+                fake = FakeRun(answer)
+                with self.assertRaises(CmdError):
+                    DockerCli(fake).container_action("db", "stop")
+                self.assertEqual([c for c, _ in fake.calls], [[*INSPECT, "db"]])
+
+    def test_deleted_by_stop(self):
+        fake = FakeRun(CmdResult(0, "/ollama\tfalse\n/db\ttrue\n/web\tfalse\n/tmp-1\ttrue\n", ""))
+        self.assertEqual(DockerCli(fake).deleted_by_stop(["ollama", "db", "web", "tmp-1"]), ["db", "tmp-1"])
+
+    def test_the_message_for_several_containers(self):
+        self.assertEqual(not_stopped(["db", "tmp-1"]),
+                         "Not stopped: Docker would delete db, tmp-1, because they were started with --rm")
 
     def test_failed_wake_raises_cmd_error(self):
         fake = FakeRun(CmdResult(1, "", "Cannot connect to the Docker daemon\n"))
@@ -179,9 +213,12 @@ class CommandTest(unittest.TestCase):
         "stats": (
             lambda d: d.stats(),
             ["docker", "stats", "--no-stream", "--format", r"{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"], 15),
-        "container_action": (
-            lambda d: d.container_action("ollama", "stop"),
-            ["docker", "stop", "ollama"], 120),
+        "deleted_by_stop": (
+            lambda d: d.deleted_by_stop(["ollama", "open-webui"]),
+            [*INSPECT, "ollama", "open-webui"], 10),
+        "container_action": (                                  # a stop asks first, so it runs two commands
+            lambda d: d.container_action("ollama", "restart"),
+            ["docker", "restart", "ollama"], 120),
         "project_action": (
             lambda d: d.project_action("aistack", "restart"),
             ["docker", "compose", "-p", "aistack", "restart"], 120),

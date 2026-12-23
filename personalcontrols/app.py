@@ -1,10 +1,11 @@
 import os
+import signal
 import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QThreadPool, QUrl
+from PyQt6.QtCore import QObject, QStandardPaths, QThreadPool, QUrl
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QScreen
 from PyQt6.QtQml import QQmlApplicationEngine, QQmlProperty, qmlContext
 from PyQt6.QtQuickControls2 import QQuickStyle
@@ -81,13 +82,21 @@ def create_application(argv: list[str]) -> QApplication:
     return app
 
 
+def instance_name() -> str:
+    """The same for every start by this user. A plain name would lie in $TMPDIR, which can differ between them."""
+    name = f"personalcontrols-{os.getuid()}"
+    folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+    return f"{folder}/{name}" if folder else name
+
+
 def main(argv: list[str]) -> int:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # Python's own handler waits for the next slot, and then aborts
     if "--install" in argv[1:]:
-        install_menu_entry(sys.executable, WORKDIR)
+        install_menu_entry(sys.executable, WORKDIR, run)
         print(MENU_PATH, ICON_PATH, sep="\n")
         return 0
     app = create_application(argv)
-    server = acquire_single_instance(f"personalcontrols-{os.getuid()}", lambda: window.open())
+    server = acquire_single_instance(instance_name(), lambda: window.open())
     if server is None:
         return 0
     QQuickStyle.setStyle("org.kde.desktop")

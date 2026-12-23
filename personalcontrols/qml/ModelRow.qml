@@ -32,17 +32,21 @@ RowLayout {
             textFormat: Text.PlainText
             elide: Text.ElideMiddle  // the tag is at the end
             font.pixelSize: 13
+
+            FullText {}
         }
         Label {
             objectName: "modelDetail"
             Layout.fillWidth: true
             text: row.info.detail || ""
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            elide: Text.ElideMiddle  // the time is at the end
             // Plain amber is hard to read at this size. ColorUtils would mix the hues too and give green.
             color: row.info.warn ? Qt.tint("#f67400", Qt.alpha(Kirigami.Theme.textColor, 0.3))
                                  : Kirigami.Theme.disabledTextColor
             font.pixelSize: 11
+
+            FullText {}
         }
     }
 

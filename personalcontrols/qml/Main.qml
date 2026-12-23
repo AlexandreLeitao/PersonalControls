@@ -112,32 +112,13 @@ Window {
     }
 
     component ErrorNote: Note {
-        id: errorNote
-
         Layout.topMargin: 8
         visible: text !== ""
         maximumLineCount: 4
         elide: Text.ElideRight
         color: Kirigami.Theme.negativeTextColor
 
-        HoverHandler {
-            id: hover
-        }
-        // The attached ToolTip would take "&" and "<b>" in the error for markup.
-        ToolTip {
-            id: tooltip
-            objectName: "fullError"
-            x: 0
-            width: errorNote.width
-            visible: errorNote.truncated && hover.hovered
-            contentItem: Label {
-                text: errorNote.text
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: tooltip.Kirigami.Theme.textColor  // its own would be the window's
-                font: errorNote.font
-            }
-        }
+        FullText {}
     }
 
     component BigButton: AbstractButton {
@@ -341,7 +322,7 @@ Window {
                         readonly property var project: root.projects[index] || ({})
                         readonly property var containers: project.containers || []
                         readonly property bool controllable: project.controllable === true
-                        readonly property bool running: project.anyRunning === true
+                        readonly property bool canStop: project.canStop === true
 
                         Layout.topMargin: index > 0 ? 12 : 0
                         spacing: 0
@@ -355,21 +336,21 @@ Window {
                                 busy: root.isBusy(block.project.busyKey)
                             }
                             SmallButton {
-                                visible: block.controllable && block.running
+                                visible: block.controllable && block.canStop
                                 subject: block.project
                                 enabled: root.isFree(block.project.busyKey)
                                 text: "Stop all"
                                 onClickedFor: project => root.source?.projectAction(project.name, "stop")
                             }
                             SmallButton {
-                                visible: block.controllable && block.running
+                                visible: block.controllable && block.canStop
                                 subject: block.project
                                 enabled: root.isFree(block.project.busyKey)
                                 text: "Restart"
                                 onClickedFor: project => root.source?.projectAction(project.name, "restart")
                             }
                             SmallButton {
-                                visible: block.controllable && !block.running
+                                visible: block.controllable && !block.canStop
                                 subject: block.project
                                 enabled: root.isFree(block.project.busyKey)
                                 text: "Start all"
@@ -494,7 +475,7 @@ Window {
                             objectName: "backToWorkButton"
                             anchors.fill: parent
                             visible: root.gaming.active === true
-                            enabled: root.isFree("gaming")
+                            enabled: root.gaming.canLeave === true
                             text: "Back to work"
                             colour: "#27ae60"
                             textColour: "#07180d"

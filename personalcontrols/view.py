@@ -103,22 +103,28 @@ def _project(group: ProjectGroup, stats: Mapping[str, Stat]) -> dict:
     return {
         "name": group.name,
         "label": group.name or "Other containers",
-        "anyRunning": _any_running(group.containers),
+        "canStop": any(_can_stop(container) for container in group.containers),
         "busyKey": f"project:{group.name}",
         "controllable": group.name != "",
         "containers": [_container(container, stats.get(container.name)) for container in group.containers],
     }
 
 
+def _can_stop(container: Container) -> bool:
+    # To docker a container between two tries is running already: a start does nothing, and a stop ends the loop.
+    return container.running or container.state == "restarting"
+
+
 def _container(container: Container, stat: Stat | None) -> dict:
     cpu_text, mem_text = "", ""
     if not container.running:
-        mem_text = "stopped"
+        mem_text = container.state if container.state in ("restarting", "paused") else "stopped"
     elif stat is not None:
         cpu_text, mem_text = f"{stat.cpu_percent:.1f}%", fmt_bytes(stat.mem_bytes)
     return {
         "name": container.name,
         "running": container.running,
+        "canStop": _can_stop(container),
         "cpuText": cpu_text,
         "memText": mem_text,
         "busyKey": f"container:{container.name}",
@@ -161,13 +167,15 @@ def _model(model: Model) -> dict:
 
 
 def _gaming(containers: Sequence[Container], saved: Saved | None, busy: Sequence[str]) -> dict:
-    # A container on its way up or down could be missed by the saved list and run during the game.
-    blocked = any(key in ("gaming", "docker") or key.startswith(("container:", "project:")) for key in busy)
+    # A container on its way up or down could be missed by the saved list and run during the game,
+    # and Back to work would not start one that is still stopping.
+    moving = any(key == "gaming" or key.startswith(("container:", "project:")) for key in busy)
     # The list is saved before anything stops, so while gaming is busy nothing may be freed yet.
     done = saved is not None and "gaming" not in busy
     return {
         "active": saved is not None,
-        "canEnter": saved is None and not blocked and _any_running(containers),
+        "canEnter": saved is None and not moving and "docker" not in busy and _any_running(containers),
+        "canLeave": saved is not None and not moving,
         "banner": _banner(saved) if done else "",
         "restoreNote": "" if saved is None
         else f"Starts again what was running before: {', '.join(saved.containers)}.",
@@ -191,7 +199,7 @@ def menu_items(view: dict, start_on_login: bool) -> list[dict | None]:
     idle = "gaming" not in busy
     gaming, ollama = view["gaming"], view["ollama"]
     items: list[dict | None] = [
-        _item("gaming:leave", "Back to work", idle) if gaming["active"]
+        _item("gaming:leave", "Back to work", gaming["canLeave"]) if gaming["active"]
         else _item("gaming:enter", "Gaming mode", gaming["canEnter"]),
         _item("ollama:unload_all", "Unload all models", ollama["anyLoaded"] and idle and "ollama" not in busy),
         None,
@@ -199,7 +207,7 @@ def menu_items(view: dict, start_on_login: bool) -> list[dict | None]:
     for project in view["projects"]:
         if project["controllable"]:
             name, enabled = project["name"], idle and project["busyKey"] not in busy
-            action, label = ("stop", "Stop") if project["anyRunning"] else ("start", "Start")
+            action, label = ("stop", "Stop") if project["canStop"] else ("start", "Start")
             items += [_item(f"project:{name}:{action}", f"{label} {name}", enabled),
                       _item(f"project:{name}:restart", f"Restart {name}", enabled)]
     return [*items, None, *always]

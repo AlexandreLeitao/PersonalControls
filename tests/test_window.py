@@ -281,6 +281,24 @@ class StateTest(WindowTestCase):
         self.assertEqual(self.button_texts(), ["Start Docker", "Unload all", "Gaming mode", "Open WebUI"])
         self.assertEqual(self.button_texts(enabled=[True]), ["Start Docker", "Open WebUI"])
 
+    def test_a_container_that_restarts_all_the_time_can_be_stopped(self):
+        self.docker.stop_all()
+        self.docker.add(Container("open-webui", False, "aistack", "restarting"))
+        self.docker.add(Container("scratch", False, "", "paused"))
+        self.open()
+        self.assertEqual(self.texts()[11:18], ["Docker · aistack", "ollama", "stopped", "open-webui", "restarting",
+                                               "Docker · Other containers", "scratch"])
+        self.assertIn("paused", self.texts())
+        self.assertEqual(self.button_texts()[:6], ["Stop all", "Restart", "▶", "■", "↻", "▶"])
+        [dot] = [item for item in self.items() if item.objectName() == "containerDot"][1:2]
+        self.assertFalse(dot.property("filled"))
+        self.assertEqual(self.find("pill").property("text"), "All stopped")
+        self.assertFalse(self.find("gamingButton").property("enabled"))
+        self.click(self.button("■"))
+        self.assertEqual(self.log, ["container stop open-webui"])
+        self.assertEqual(self.button_texts()[:4], ["Start all", "▶", "▶", "▶"])
+        self.assertEqual(self.warnings, [])
+
     def test_the_meters_show_their_share(self):
         self.show(models=0, loaded=0)
         shares = [round(self.find(name).property("value"), 2)
@@ -346,12 +364,54 @@ class StateTest(WindowTestCase):
                 self.assertEqual(first.size(), second.size())
                 self.assertNotEqual(first, second)
 
+    def test_names_that_differ_in_the_middle_can_be_told_apart(self):
+        names = [f"hf.co/bartowski/<b>Some</b>-&Long-Model-{size}-Instruct-GGUF:Q4_K_M" for size in ("1B", "3B")]
+        for model, name in zip(installed(2, 0), names):
+            self.ollama.add(replace(model, name=name))
+            self.docker.add(Container(name.replace(":", "-"), True, "long"))
+        self.open()
+        for expected in (names, [name.replace(":", "-") for name in names]):
+            labels = [item for item in self.items() if item.property("text") in expected]
+            for label, name in zip(labels, expected, strict=True):
+                with self.subTest(name):
+                    tooltip = label.findChild(QObject, "fullText")
+                    tooltip.setProperty("delay", 0)
+                    self.assertTrue(label.property("truncated"))
+                    self.assertFalse(tooltip.property("visible"))
+                    self.hover(label)
+                    self.assertTrue(tooltip.property("visible"))
+                    text = tooltip.property("contentItem")
+                    self.assertEqual(text.property("text"), name)
+                    self.assertTrue(evaluate(text, "textFormat === Text.PlainText"))
+        self.assertEqual(self.warnings, [])
+
+    def test_a_detail_that_is_cut_shows_when_the_model_unloads(self):
+        hours = 3600 * 1000
+        for model, seconds in zip(installed(3, 3), (30, hours + 60 * 58, hours + 60 * 59)):
+            self.ollama.add(replace(model, size_vram=391 * 1024**2, expires_in_s=seconds))
+        self.open()
+        details = [item for item in self.items() if item.objectName() == "modelDetail"]
+        self.assertEqual([detail.property("text").partition("unloads in ")[2] for detail in details],
+                         ["under 1 min", "1000 h 58 min", "1000 h 59 min"])
+        self.assertEqual([detail.property("truncated") for detail in details[1:]], [True, True])
+        picture = self.window.grabWindow()
+        first, second = [picture.copy(detail.mapRectToScene(QRectF(0, 0, detail.width(), detail.height())).toRect())
+                         for detail in details[1:]]
+        self.assertNotEqual(first, second)
+        tooltip = details[1].findChild(QObject, "fullText")
+        tooltip.setProperty("delay", 0)
+        self.hover(details[1])
+        self.assertTrue(tooltip.property("visible"))
+        self.assertEqual(tooltip.property("contentItem").property("text"),
+                         "Loaded · 391 MB in video memory · unloads in 1000 h 58 min")
+
     def test_amber_text_stays_amber_beside_a_bluish_text_colour(self):
         self.ollama.add(replace(installed(1, 1)[0], gpu_share=0.2))
         self.open()
         for name in ("pill", "modelDetail"):
             with self.subTest(name):
                 [label] = [item for item in self.items() if item.objectName() == name]
+                attached(label, "Kirigami.Theme.textColor").write(QColor("white"))     # whatever the theme has
                 before = label.property("color")
                 attached(label, "Kirigami.Theme.textColor").write(QColor("#232629"))   # the one of Breeze Light
                 self.assertNotEqual(label.property("color"), before)
@@ -638,6 +698,18 @@ class BusyTest(WindowTestCase):
                     self.assertEqual(self.layout(), layout)
                 self.finish()
 
+    def test_back_to_work_waits_until_a_container_has_stopped(self):
+        self.install(1, 0)
+        self.open()
+        self.backend.enterGaming(); self.finish()
+        self.backend.containerAction("ollama", "start"); self.finish()
+        self.assertTrue(self.button("Back to work").isEnabled())
+        self.click(self.button("■"))
+        self.assertFalse(self.button("Back to work").isEnabled())
+        self.finish()
+        self.click(self.button("Load"))
+        self.assertTrue(self.button("Back to work").isEnabled())
+
     def test_a_model_row_says_what_it_is_doing(self):
         self.install(2, 1)
         self.open()
@@ -704,7 +776,7 @@ class ErrorTest(WindowTestCase):
                 self.ollama.fail = OllamaError(text); self.backend.unloadAll(); self.pump()
                 error = self.find("ollamaError")
                 self.assertEqual(error.property("truncated"), cut)
-                tooltip = error.findChild(QObject, "fullError")
+                tooltip = error.findChild(QObject, "fullText")
                 tooltip.setProperty("delay", 0)
                 self.assertFalse(tooltip.property("visible"))
                 self.hover(error)

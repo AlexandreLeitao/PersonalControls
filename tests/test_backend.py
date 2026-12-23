@@ -18,7 +18,7 @@ from test_gaming import FakeDocker, FakeOllama, gpu
 
 from personalcontrols.backend import Backend, thread_pool_submit
 from personalcontrols.config import Config
-from personalcontrols.docker_cli import Container
+from personalcontrols.docker_cli import Container, not_stopped
 from personalcontrols.gaming import GamingMode
 from personalcontrols.host import HostInfo
 from personalcontrols.ollama import Model, OllamaError, OllamaState
@@ -118,6 +118,31 @@ class ReadingTest(BackendTestCase):
         self.assertEqual(b.view["pill"], "Model loaded")
         b.refresh()
         self.assertEqual(len(held.jobs), 1)
+
+    def test_a_tick_during_a_reading_of_the_open_window_is_made_up_for_once(self):
+        held = Held(); b = self.backend(submit=held)
+        b.setWindowOpen(True)
+        b._timer.timeout.emit(); b._timer.timeout.emit()
+        self.assertEqual(len(held.jobs), 1)                    # two readings never run at once
+        held.release(0)
+        self.assertIsNotNone(b.view["host"])                   # the slow reading counts all the same
+        self.assertEqual(len(held.jobs), 1)
+        held.release(0)
+        self.assertEqual(held.jobs, [])
+
+    def test_a_tick_that_leads_to_a_fresh_reading_is_not_made_up_for_as_well(self):
+        held = Held(); b = self.backend(submit=held)
+        b.setWindowOpen(True); b._timer.timeout.emit()
+        b.containerAction("ollama", "stop"); held.release(1)   # the reading in flight is dropped
+        held.release(0); held.release(0)
+        self.assertEqual(self.running(b), {"ollama": False, "open-webui": True})
+        self.assertEqual(held.jobs, [])
+
+    def test_a_missed_tick_does_not_matter_once_the_window_is_closed(self):
+        held = Held(); b = self.backend(submit=held)
+        b.setWindowOpen(True); b._timer.timeout.emit(); b.setWindowOpen(False)
+        held.release(0)
+        self.assertEqual(held.jobs, [])
 
     def test_closing_the_window_goes_back_to_light_readings(self):
         b = self.backend(submit=sync)
@@ -225,6 +250,35 @@ class ActionTest(BackendTestCase):
         self.docker.fail_on = None
         b.containerAction("ollama", "stop")
         self.assertEqual(b.view["errors"]["docker"], "")
+
+    def test_closing_the_window_clears_every_error(self):
+        b = self.backend(submit=sync, open_url=lambda url: False); b.setWindowOpen(True)
+        self.docker.fail_on = "container stop ollama"; b.containerAction("ollama", "stop")
+        self.ollama.fail = OllamaError("model not found"); b.unloadAll()
+        b.openWebUi()
+        self.assertEqual([bool(text) for text in b.view["errors"].values()], [True] * 3)
+        b.setWindowOpen(False)
+        self.assertEqual(b.view["errors"], {"docker": "", "ollama": "", "gaming": ""})
+
+    def test_an_error_from_the_menu_is_there_when_the_window_opens(self):
+        held = Held(); b = self.backend(submit=held)
+        self.docker.fail_on = "project stop"
+        for moment in ("before", "during", "after"):           # the window closes before, during or never
+            with self.subTest(moment):
+                b.setWindowOpen(moment != "before"); held.release()
+                b.menuAction("project:aistack:stop")
+                if moment == "during":
+                    b.setWindowOpen(False)
+                held.release()
+                b.setWindowOpen(True); held.release()
+                self.assertEqual(b.view["errors"]["docker"], "Error response from daemon: boom")
+
+    def test_a_container_that_docker_would_delete_is_an_error_in_its_section(self):
+        self.docker.with_rm = {"ollama"}
+        b = self.backend(submit=sync); b.containerAction("ollama", "stop")
+        self.assertEqual(b.view["errors"]["docker"], not_stopped(["ollama"]))
+        self.assertEqual(self.running(b), {"ollama": True, "open-webui": True})
+        self.assertEqual(self.log, [])
 
     def test_every_action_has_its_key_its_section_and_its_effect(self):
         cases = (
@@ -375,6 +429,16 @@ class ActionTest(BackendTestCase):
         b.openWebUi()
         self.assertEqual(b.view["errors"]["gaming"], "no browser")
 
+    def test_an_address_that_cannot_be_opened_is_an_error_until_it_works(self):
+        for answer in (True, None):
+            with self.subTest(then=answer):
+                answers = [False, answer]
+                b = self.backend(submit=sync, open_url=lambda url: answers.pop(0)); b.refresh()
+                b.openWebUi()
+                self.assertEqual(b.view["errors"]["gaming"], "Cannot open http://127.0.0.1:3000")
+                b.openWebUi()
+                self.assertEqual(b.view["errors"]["gaming"], "")
+
 
 class GamingTest(BackendTestCase):
     def test_refresh_during_enter_does_not_clear_the_saved_list(self):
@@ -433,6 +497,27 @@ class GamingTest(BackendTestCase):
                 held.release(); b.enterGaming()
                 self.assertEqual(b.view_busy(), ["gaming"])
 
+    def test_leaving_waits_for_containers_and_projects(self):
+        for act in (lambda b: b.containerAction("ollama", "stop"), lambda b: b.projectAction("aistack", "stop")):
+            self.docker.start("ollama")
+            self.path.write_text('{"containers": ["ollama"], "freed_vram_mib": null, "freed_ram_bytes": 0}')
+            held = Held(); b = self.backend(submit=held)
+            act(b)
+            busy = b.view_busy()
+            with self.subTest(busy):
+                b.leaveGaming(); b.menuAction("gaming:leave")
+                self.assertEqual(b.view_busy(), busy)
+                self.assertEqual(len(held.jobs), 1)
+                held.release(); b.leaveGaming(); held.release()
+                self.assertEqual(self.log[-1], "start_many ollama")
+                self.assertTrue(self.running(b)["ollama"])
+                self.assertIsNone(self.gaming.saved())
+
+    def test_leaving_does_not_wait_for_docker_or_a_model(self):
+        held = Held(); b = self.backend(submit=held)
+        b.startDocker(); b.loadModel("qwen3:8b"); b.unloadAll(); b.leaveGaming()
+        self.assertEqual(b.view_busy(), ["docker", "model:qwen3:8b", "ollama", "gaming"])
+
     def test_entering_does_not_wait_for_a_model(self):
         held = Held(); b = self.backend(submit=held)
         b.loadModel("qwen3:8b"); b.unloadAll(); b.enterGaming()
@@ -469,6 +554,36 @@ class GamingTest(BackendTestCase):
         b = self.backend(submit=sync); b.enterGaming()
         self.assertEqual(b.view["errors"]["gaming"], "Error response from daemon: boom")
         self.assertTrue(b.view["gaming"]["active"])
+
+    def test_a_container_that_docker_would_delete_is_named_in_the_footer(self):
+        self.docker.add(Container("scratch", True, "")); self.docker.with_rm = {"scratch"}
+        b = self.backend(submit=sync); b.enterGaming(); b.refresh()
+        self.assertEqual(b.view["errors"]["gaming"], not_stopped(["scratch"]))
+        self.assertTrue(b.view["gaming"]["active"])
+        self.assertEqual(self.running(b), {"ollama": False, "open-webui": False, "scratch": True})
+        b.leaveGaming()
+        self.assertEqual(b.view["errors"]["gaming"], "")
+        self.docker.stop_all(); self.docker.start("scratch")
+        b.enterGaming(); b.refresh()
+        self.assertEqual(b.view["errors"]["gaming"], not_stopped(["scratch"]))
+        self.assertFalse(b.view["gaming"]["active"])
+
+    def test_an_error_of_back_to_work_goes_once_everything_runs_again(self):
+        b = self.backend(submit=sync); b.enterGaming()
+        self.docker.fail_on = "start_many"; b.leaveGaming(); b.refresh()
+        self.assertEqual(b.view["errors"]["gaming"], "Error response from daemon: boom")
+        for name in ("ollama", "open-webui"):
+            self.assertEqual(b.view["errors"]["gaming"], "Error response from daemon: boom")
+            b.containerAction(name, "start")
+        self.assertEqual(b.view["errors"]["gaming"], "")
+        self.assertFalse(b.view["gaming"]["active"])
+
+    def test_gaming_mode_that_could_stop_nothing_says_why(self):
+        self.docker.fail_on = "project stop"
+        b = self.backend(submit=sync); b.enterGaming()         # the reading after it ends gaming mode again
+        self.assertFalse(b.view["gaming"]["active"])
+        b.refresh()
+        self.assertEqual(b.view["errors"]["gaming"], "Error response from daemon: boom")
 
     def test_manual_restart_ends_gaming_mode(self):
         b = self.backend(submit=sync); b.enterGaming()

@@ -76,7 +76,7 @@ class Backend(QObject):
 
     def __init__(self, docker: DockerCli, ollama: OllamaClient, gaming: GamingMode,
                  read_host: Callable[[], HostInfo], read_gpu: Callable[[], GpuInfo | None], config: Config,
-                 submit: Submit, open_url: Callable[[str], None], parent: QObject | None = None) -> None:
+                 submit: Submit, open_url: Callable[[str], bool | None], parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._docker = docker
         self._ollama = ollama
@@ -95,6 +95,7 @@ class Backend(QObject):
         self._window_open = False
         self._reading = False
         self._stale = False  # the reading in flight started too early to be shown
+        self._late = False  # the next reading was due while one was in flight
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
         self._timer.start(REFRESH_CLOSED_MS)
@@ -112,12 +113,17 @@ class Backend(QObject):
         self._timer.setInterval(REFRESH_OPEN_MS if is_open else REFRESH_CLOSED_MS)
         if is_open:
             self._refresh_from_now()
+        else:
+            self._errors.clear()  # they have been seen; what fails from now on shows at the next opening
+            self._rebuild()
 
     @pyqtSlot()
     def refresh(self) -> None:
         if self._reading:
+            self._late = True
             return
         self._reading = True
+        self._late = False
         every_model = self._window_open or self._installed is None
         self._submit(partial(collect, self._docker, self._ollama, self._read_host, self._read_gpu, self._window_open,
                              every_model),
@@ -155,15 +161,19 @@ class Backend(QObject):
 
     @pyqtSlot()
     def leaveGaming(self) -> None:
-        self._act("gaming", "gaming", self._leave_gaming)
+        # A start does nothing to a container that is still stopping, so it would end up stopped and off the list.
+        if not any(key.startswith(("container:", "project:")) for key in self._busy):
+            self._act("gaming", "gaming", self._leave_gaming)
 
     @pyqtSlot()
     def openWebUi(self) -> None:
+        url = self._config.webui_url
         try:
-            self._open_url(self._config.webui_url)
-        except Exception as error:  # PyQt ends the app when an exception leaves a slot
-            self._errors["gaming"] = _one_line(error)  # shown in the footer, where the button is
-            self._rebuild()
+            error = f"Cannot open {url}" if self._open_url(url) is False else ""
+        except Exception as failure:  # PyQt ends the app when an exception leaves a slot
+            error = _one_line(failure)
+        self._errors["gaming"] = error  # shown in the footer, where the button is
+        self._rebuild()
 
     @pyqtSlot(str)
     def menuAction(self, item_id: str) -> None:
@@ -203,13 +213,15 @@ class Backend(QObject):
         if self._stale:
             self._refresh_from_now()
             return
-        self._settling.clear()
         if error is not None:
             print(f"personalcontrols: reading failed: {error!r}", file=sys.stderr)
         else:
             self._snapshot = self._with_every_model(snapshot, every_model)
             self._reconcile(snapshot)
+        self._settling.clear()
         self._rebuild()
+        if self._late and self._window_open:  # else a reading of just over 2 s would halve the pace
+            self.refresh()
 
     def _with_every_model(self, snapshot: Snapshot, every_model: bool) -> Snapshot:
         """Completes a light reading, so that no rows appear under the pointer just after the window opens."""
@@ -225,7 +237,9 @@ class Backend(QObject):
         if "gaming" in self._busy or not snapshot.docker_active or snapshot.docker_error:
             return
         try:
-            self._gaming.reconcile(snapshot.containers)
+            # Right after a gaming action the error says what that action could not do, so it stays.
+            if self._gaming.reconcile(snapshot.containers) and "gaming" not in self._settling:
+                self._errors["gaming"] = ""
         except Exception as error:  # PyQt ends the app when an exception leaves a callback
             self._errors["gaming"] = _one_line(error)
 

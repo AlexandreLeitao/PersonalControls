@@ -53,16 +53,16 @@ class SingleInstanceTest(unittest.TestCase):
 
     def test_second_instance_asks_the_first_to_show(self):
         shown = []
-        first = acquire_single_instance("personalcontrols-test", lambda: shown.append(1))
+        first = acquire_single_instance(self.name, lambda: shown.append(1))
         self.assertIsNotNone(first)
-        self.assertIsNone(acquire_single_instance("personalcontrols-test", lambda: None))
+        self.assertIsNone(acquire_single_instance(self.name, lambda: None))
         self.pump()
         self.assertEqual(shown, [1])
 
     def test_stale_socket_is_taken_over(self):
-        first = acquire_single_instance("personalcontrols-stale", lambda: None)
+        first = acquire_single_instance(self.name, lambda: None)
         first.close()                                              # leaves no listener
-        self.assertIsNotNone(acquire_single_instance("personalcontrols-stale", lambda: None))
+        self.assertIsNotNone(acquire_single_instance(self.name, lambda: None))
 
     def test_the_socket_of_a_crashed_copy_is_taken_over(self):
         with socket.socket(socket.AF_UNIX) as crashed:

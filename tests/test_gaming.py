@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from personalcontrols.docker_cli import Container, Stat
+from personalcontrols.docker_cli import Container, Stat, not_stopped
 from personalcontrols.gaming import GamingMode, NothingRunning, Saved
 from personalcontrols.gpu import GpuInfo
 from personalcontrols.ollama import Model, OllamaError, OllamaState
@@ -15,12 +15,15 @@ from personalcontrols.runner import CmdError
 
 class FakeDocker:
     """DockerCli without docker. Actions are logged; readings are not. Set fail_on to the start of a
-    log entry, or to "containers" or "stats", to make that call fail without any effect."""
+    log entry, or to "containers", "inspect" or "stats", to make that call fail without any effect.
+    The names in with_rm were started with --rm, and those in one_off with "docker compose run"."""
 
     def __init__(self, log, containers):
         self.log = log
         self.active = True
         self.fail_on = None
+        self.with_rm = set()
+        self.one_off = set()
         self._containers = {container.name: container for container in containers}
 
     def add(self, container):
@@ -50,14 +53,20 @@ class FakeDocker:
         self._fail_if_asked("stats")
         return {name: Stat(1.0, 1000) for name, container in self._containers.items() if container.running}
 
+    def deleted_by_stop(self, names):
+        self._fail_if_asked("inspect")
+        return [name for name in names if name in self.with_rm]
+
     def container_action(self, name, action):
+        if action == "stop" and name in self.with_rm:
+            raise CmdError(not_stopped([name]))
         self._act(f"container {action} {name}")
         self._set_running([name], action != "stop")
 
     def project_action(self, project, action):
         self._act(f"project {action} {project}")
-        members = [container.name for container in self._containers.values() if container.project == project]
-        self._set_running(members, action != "stop")
+        members = {container.name for container in self._containers.values() if container.project == project}
+        self._set_running(members - self.one_off, action != "stop")
 
     def start_many(self, names):
         self._act(" ".join(["start_many", *names]))
@@ -73,7 +82,8 @@ class FakeDocker:
 
     def _set_running(self, names, running):
         for name in names:
-            self._containers[name] = replace(self._containers[name], running=running)
+            state = "running" if running else "exited"
+            self._containers[name] = replace(self._containers[name], running=running, state=state)
 
 
 class FakeOllama:
@@ -231,7 +241,7 @@ class EnterTest(GamingTestCase):
                                         "unload_all", "project stop aistack"])
 
     def test_nothing_stops_when_docker_cannot_be_read(self):
-        for reading in ("containers", "stats"):
+        for reading in ("containers", "inspect", "stats"):
             with self.subTest(reading):
                 self.docker.fail_on = reading
                 with self.assertRaises(CmdError):
@@ -262,6 +272,66 @@ class EnterTest(GamingTestCase):
         self.assertEqual(str(caught.exception), "Error response from daemon: boom; Error response from daemon: boom")
         self.assertEqual(self.log[-3:], ["container stop scratch", "settle", "state-written"])
         self.assertEqual(self.gaming.saved().freed_vram_mib, 6500)
+
+    def test_a_container_that_docker_would_delete_keeps_running(self):
+        self.docker.with_rm = {"scratch", "tmp-1"}
+        self.docker.add(Container("tmp-1", True, "aistack")); self.docker.one_off = {"tmp-1"}
+        with self.assertRaises(CmdError) as caught:
+            self.gaming.enter()
+        self.assertEqual(str(caught.exception), not_stopped(["scratch", "tmp-1"]))
+        self.assertEqual(self.log, ["state-written", "unload_all", "project stop aistack", "settle", "state-written"])
+        self.assertEqual(self.gaming.saved(), Saved(("ollama", "open-webui"), 6500, 2000))
+        self.assertEqual([c.name for c in self.docker.containers() if c.running], ["scratch", "tmp-1"])
+
+    def test_a_container_that_keeps_running_is_reported_after_the_failed_stops(self):
+        self.docker.with_rm = {"scratch"}
+        self.docker.fail_on = "project stop"
+        with self.assertRaises(CmdError) as caught:
+            self.gaming.enter()
+        self.assertEqual(str(caught.exception), f"Error response from daemon: boom; {not_stopped(['scratch'])}")
+
+    def test_nothing_changes_when_docker_would_delete_everything_that_runs(self):
+        self.docker.stop_all(); self.docker.start("scratch")
+        self.docker.with_rm = {"scratch"}
+        with self.assertRaises(CmdError) as caught:
+            self.gaming.enter()
+        self.assertEqual(str(caught.exception), not_stopped(["scratch"]))
+        self.assertEqual(self.log, [])
+        self.assertFalse(self.path.exists())
+
+    def test_what_a_project_stop_leaves_running_is_stopped_by_name(self):
+        self.docker.add(Container("aistack-web-run-1", True, "aistack"))
+        self.docker.one_off = {"aistack-web-run-1"}
+        self.assertEqual(self.gaming.enter().containers, ("aistack-web-run-1", "ollama", "open-webui", "scratch"))
+        self.assertEqual([entry for entry in self.log if " stop " in entry], [
+            "project stop aistack", "container stop aistack-web-run-1", "container stop scratch"])
+        self.assertEqual([c.name for c in self.docker.containers() if c.running], [])
+
+    def test_a_failed_stop_of_what_a_project_left_running_is_reported(self):
+        self.docker.add(Container("aistack-web-run-1", True, "aistack"))
+        self.docker.one_off = {"aistack-web-run-1"}
+        self.docker.fail_on = "container stop aistack-web-run-1"
+        with self.assertRaises(CmdError) as caught:
+            self.gaming.enter()
+        self.assertEqual(str(caught.exception), "Error response from daemon: boom")
+        self.assertIn("container stop scratch", self.log)
+        self.assertIn("aistack-web-run-1", self.gaming.saved().containers)
+
+    def test_the_containers_of_a_project_that_did_not_stop_are_not_tried_again(self):
+        self.docker.fail_on = "project stop aistack"
+        with self.assertRaises(CmdError):
+            self.gaming.enter()
+        self.assertEqual([entry for entry in self.log if " stop " in entry],
+                         ["project stop aistack", "container stop scratch"])
+
+    def test_a_failed_reading_after_the_project_stops_is_reported_and_the_other_containers_stop(self):
+        real_containers = self.docker.containers
+        with patch.object(self.docker, "containers", side_effect=[real_containers(), CmdError("docker timed out")]):
+            with self.assertRaises(CmdError) as caught:
+                self.gaming.enter()
+        self.assertEqual(str(caught.exception), "docker timed out")
+        self.assertEqual([entry for entry in self.log if " stop " in entry],
+                         ["project stop aistack", "container stop scratch"])
 
     def test_freed_video_memory(self):
         cases = (

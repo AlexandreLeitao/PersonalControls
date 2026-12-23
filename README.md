@@ -54,6 +54,8 @@ The colour of the tray icon tells you the state:
 - **Left-click** the icon to open or close the window. Esc closes it too.
 - **Right-click** the icon for the menu.
 
+The CPU number of a container counts one processor thread as 100%, so it can go above 100%, while the CPU meter under "This PC" counts the whole processor as 100%.
+
 **Gaming mode** unloads every model and stops every running container. The app remembers which containers were running, even after a reboot.
 
 **Back to work** starts those containers again. It does not load the models again: Ollama does that when you next use them.
@@ -82,7 +84,9 @@ screen = ""
 
 `kscreen-doctor -o` lists the names of your screens. If the named screen is not connected, the window opens on the main screen.
 
-The app reads the file when it starts. After a change, quit the app and start it again. If the file has a mistake in it, the app uses the defaults.
+Both addresses must start with `http://` or `https://`.
+
+The app reads the file when it starts. After a change, quit the app and start it again. If the app cannot read the file, it uses all the defaults. If one value is wrong, it uses the default for that key only.
 
 ## Files it writes
 
@@ -99,6 +103,7 @@ To take the app out of the launcher, delete the launcher entry and the launcher 
 ## What it never does
 
 - It never removes a container, a volume, an image or a model. It only starts, stops and restarts containers, and loads and unloads models.
+- It never stops a container that was started with `docker run --rm`, because Docker would then delete it; Gaming mode leaves it running and says so.
 - It never changes anything without a click from you.
 - It never wakes the Docker engine by itself, not even when it starts at login.
 - It never asks for a password.
